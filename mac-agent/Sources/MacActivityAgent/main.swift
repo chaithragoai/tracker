@@ -1,4 +1,5 @@
 import ActivityCore
+import Darwin
 import Foundation
 
 let supportDir = FileManager.default.homeDirectoryForCurrentUser
@@ -72,16 +73,13 @@ if postToServer {
     if let urlStr = creds.server_url, let url = URL(string: urlStr) {
         serverURL = url
     }
-    sinks.append(HTTPEventSink(
-        baseURL: serverURL,
-        deviceId: creds.device_id,
-        deviceSecret: creds.device_secret
-    ))
-    checkInClient = DeviceCheckInClient(
-        baseURL: serverURL,
-        deviceId: creds.device_id,
-        deviceSecret: creds.device_secret
+    let store = DeviceCredentialStore(
+        supportDir: supportDir,
+        initial: creds,
+        baseURL: serverURL
     )
+    sinks.append(HTTPEventSink(store: store))
+    checkInClient = DeviceCheckInClient(store: store)
     fputs("HTTP sink: device \(creds.device_id) → \(serverURL.absoluteString)\n", stderr)
 }
 let sink = MultiplexSink(sinks)
@@ -89,27 +87,32 @@ let agent = AgentController(sink: sink, stateURL: stateURL)
 agent.start()
 checkInClient?.start(interval: 60)
 
-// Interactive commands on stdin (status / pause / resume / stop).
-FileHandle.standardInput.readabilityHandler = { handle in
-    let data = handle.availableData
-    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-    for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
-        switch line.lowercased() {
-        case "status", "s":
-            fputs(agent.statusLine + "\n", stderr)
-        case "pause", "p":
-            agent.pause()
-        case "resume", "r":
-            agent.resume()
-        case "stop", "quit", "q", "exit":
-            agent.stop()
-            exit(0)
-        case "":
-            break
-        default:
-            fputs("Unknown command. Use: status | pause | resume | stop\n", stderr)
+// Interactive commands only on a real TTY. LaunchAgent stdin is /dev/null and
+// attaching a readabilityHandler there busy-loops (confirmed ~99% CPU).
+if StdinCommandGate.shouldInstallHandler(isTTY: isatty(STDIN_FILENO) != 0) {
+    FileHandle.standardInput.readabilityHandler = { handle in
+        let data = handle.availableData
+        guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+        for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            switch line.lowercased() {
+            case "status", "s":
+                fputs(agent.statusLine + "\n", stderr)
+            case "pause", "p":
+                agent.pause()
+            case "resume", "r":
+                agent.resume()
+            case "stop", "quit", "q", "exit":
+                agent.stop()
+                exit(0)
+            case "":
+                break
+            default:
+                fputs("Unknown command. Use: status | pause | resume | stop\n", stderr)
+            }
         }
     }
+} else {
+    fputs("stdin is not a TTY — interactive commands disabled (LaunchAgent-safe)\n", stderr)
 }
 
 if let seconds = runSeconds {

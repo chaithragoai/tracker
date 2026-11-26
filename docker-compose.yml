@@ -1,0 +1,69 @@
+# Hybrid deployment: Docker runs Node API + PostgreSQL.
+# Keep on the Mac host: Swift mac-agent, Chrome extension, Cursor hooks.
+#
+# IMPORTANT: named volumes below are external so rebuilds never wipe PG/app data.
+#
+# Rebuild server only (postgres untouched):
+#   docker compose build tracker-server
+#   docker compose up -d --no-deps --force-recreate tracker-server
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mac-activity-tracker-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: mac_activity_tracker
+      POSTGRES_USER: tracker
+      POSTGRES_PASSWORD: tracker-phase1-local-dev
+    volumes:
+      - mac-activity-tracker-pg-data:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases:
+          - postgres
+
+  tracker-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mac-activity-tracker-server:local
+    container_name: mac-activity-tracker-server
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    ports:
+      - "127.0.0.1:8787:8787"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      NODE_ENV: production
+      TRACKER_MODE: local
+      TRACKER_SUPPORT_DIR: /data
+      TRACKER_DB: /data/tracker.sqlite
+      TRACKER_PG_REQUIRED: "1"
+      TRACKER_LOCAL_AUTO_PROVISION: "1"
+      DATABASE_URL: postgresql://tracker:tracker-phase1-local-dev@postgres:5432/mac_activity_tracker
+      PACA_API_URL: https://paca.goai.solutions
+      PACA_STATUS_POLL_ENABLED: "true"
+      PACA_STATUS_POLL_INTERVAL_MS: "300000"
+    volumes:
+      - mac-activity-tracker-data:/data
+      # Host .env provides PACA_API_KEY without baking secrets into the image
+      - ./.env:/app/.env:ro
+    networks:
+      default:
+        aliases:
+          - tracker-server
+
+volumes:
+  mac-activity-tracker-data:
+    name: mac-activity-tracker-data
+    external: true
+  mac-activity-tracker-pg-data:
+    name: mac-activity-tracker-pg-data
+    external: true

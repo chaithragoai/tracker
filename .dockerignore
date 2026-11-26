@@ -1,0 +1,51 @@
+# Secrets — never bake into images
+.env
+.env.local
+.env.docker
+**/*credentials*
+**/device-credentials*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/secrets/
+
+# Dependencies & caches (reinstalled in image)
+node_modules/
+**/node_modules/
+npm-debug.log*
+.npm/
+.cache/
+
+# Native Mac components (not for the server image)
+mac-agent/
+cursor-hooks/
+packaging/
+extension/*.js
+extension/*.html
+extension/*.json
+extension/*.md
+# extension/lib and extension/test are copied explicitly in Dockerfile
+
+# Reports / local artifacts (test/ is included so the image can run Node suites)
+scripts/
+*.md
+!README_DOCKER.md
+ACTIVITY_*.md
+PACA_*.md
+FINAL_*.md
+MAC_*.md
+PHASE_*.md
+
+# VCS / IDE
+.git/
+.gitignore
+.cursor/
+.vscode/
+**/.DS_Store
+
+# Local databases / backups
+**/*.sqlite
+**/*.sqlite-*
+**/backups/
+data/

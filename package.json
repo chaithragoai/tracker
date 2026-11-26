@@ -1,0 +1,25 @@
+{
+  "name": "mac-activity-tracker-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local SQLite API, dashboard, and reports for Mac Activity Tracker",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test --test-concurrency=1 test/pgBootstrap.test.js test/phase3Smoke.test.js extension/test/privacy.test.js extension/test/deviceCredentials.test.js",
+    "test:pg": "node --test --test-concurrency=1 test/pgBootstrap.test.js test/phase3Smoke.test.js",
+    "test:extension": "node --test extension/test/privacy.test.js extension/test/deviceCredentials.test.js",
+    "test:attribution": "node --test --test-concurrency=1 test/cardEvidenceAttribution.test.js test/classifySegmentTabs.test.js test/macAgentAuthRecovery.test.js test/pacaAttribution.test.js test/pacaAutoActivation.regression.test.js test/stickyReportAttribution.regression.test.js",
+    "test:swift": "swift run --package-path mac-agent ActivityCoreTestRunner",
+    "test:legacy-sqlite": "node --test test/events.test.js test/reports.test.js test/analytics.test.js test/migration-health.test.js test/assistant.test.js test/devices.test.js test/manager.test.js test/workUnderstanding.test.js test/workClassification.test.js test/workCards.test.js test/pacaClient.test.js test/pacaAttribution.test.js test/pacaStoryPoints.test.js test/pacaTimeAllocator.test.js test/pacaStatusSync.test.js test/weeklyTimeReport.test.js test/weeklyReportApi.test.js test/weeklyReportStore.test.js test/weeklyReportStepF.e2e.test.js test/stepHStatusWeekly.e2e.test.js test/stepIStickyTerminal.test.js test/autoStickySelect.test.js test/weeklyAutoInProgressVisibility.test.js test/aiCapture.test.js test/cursorHooks.test.js test/chatgptExport.test.js test/chatgptLive.test.js test/prPilot.test.js test/prPilotLive.test.js test/pacaMyTasksCache.test.js test/workCardsNav.test.js test/pacaSessionSync.test.js extension/test/privacy.test.js extension/test/deviceCredentials.test.js",
+    "migrate": "node src/migrate.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "chart.js": "^4.4.8",
+    "pg": "^8.23.1"
+  }
+}

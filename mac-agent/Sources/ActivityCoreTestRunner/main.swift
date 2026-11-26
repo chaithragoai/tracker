@@ -17,6 +17,10 @@ struct ActivityCoreTestRunner {
             ("totalActiveSeconds", testTotalActiveSeconds),
             ("eventEncoderProducesJSON", testEventEncoderProducesJSON),
             ("idleStartAndEnd", testIdleStartAndEnd),
+            ("deviceAuthHTTPRecognizesAuthFailures", testDeviceAuthHTTPRecognizesAuthFailures),
+            ("localDeviceConfigParserAcceptsValidPayload", testLocalDeviceConfigParserAcceptsValidPayload),
+            ("localDeviceConfigParserRejectsMissingSecret", testLocalDeviceConfigParserRejectsMissingSecret),
+            ("stdinCommandGateSkipsNonTTY", testStdinCommandGateSkipsNonTTY),
         ]
         for (name, body) in tests {
             failures += run(name, body)
@@ -240,4 +244,37 @@ private func testEventEncoderProducesJSON() throws {
     try expect(line.contains("\"type\":\"appActivated\""), "type field")
     try expect(line.contains("com.apple.finder"), "bundle id")
     try expect(line.contains("\"outcome\":\"success\""), "outcome")
+}
+
+private func testDeviceAuthHTTPRecognizesAuthFailures() throws {
+    try expect(DeviceAuthHTTP.isAuthFailure(statusCode: 401), "401 is auth failure")
+    try expect(DeviceAuthHTTP.isAuthFailure(statusCode: 403), "403 is auth failure")
+    try expect(!DeviceAuthHTTP.isAuthFailure(statusCode: 200), "200 is not auth failure")
+    try expect(!DeviceAuthHTTP.isAuthFailure(statusCode: 500), "500 is not auth failure")
+    try expect(!DeviceAuthHTTP.isAuthFailure(statusCode: 429), "429 is not auth failure")
+}
+
+private func testLocalDeviceConfigParserAcceptsValidPayload() throws {
+    let json = """
+    {"device_id":"dev-1","device_secret":"sec-1","server_url":"http://127.0.0.1:8787"}
+    """.data(using: .utf8)!
+    let parsed = LocalDeviceConfigParser.parse(json)
+    try expect(parsed != nil, "parse succeeds")
+    try expectEq(parsed!.deviceId, "dev-1", "device id")
+    try expectEq(parsed!.deviceSecret, "sec-1", "device secret present")
+    try expectEq(parsed!.serverURL?.absoluteString, "http://127.0.0.1:8787", "server url")
+}
+
+private func testLocalDeviceConfigParserRejectsMissingSecret() throws {
+    let json = """
+    {"device_id":"dev-1","device_secret":"","server_url":"http://127.0.0.1:8787"}
+    """.data(using: .utf8)!
+    try expect(LocalDeviceConfigParser.parse(json) == nil, "empty secret rejected")
+    let missing = #"{"device_id":"dev-1"}"#.data(using: .utf8)!
+    try expect(LocalDeviceConfigParser.parse(missing) == nil, "missing secret rejected")
+}
+
+private func testStdinCommandGateSkipsNonTTY() throws {
+    try expect(StdinCommandGate.shouldInstallHandler(isTTY: true), "TTY installs handler")
+    try expect(!StdinCommandGate.shouldInstallHandler(isTTY: false), "/dev/null LaunchAgent skips handler")
 }

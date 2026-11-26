@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Mac Activity Tracker",
-  "version": "0.1.0",
-  "description": "Tracks browser tabs and detectable page operations for the local Mac Activity Tracker.",
+  "version": "0.3.2",
+  "description": "Tracks browser tabs and syncs assigned Paca cards via your Chrome login (read-only).",
   "permissions": ["tabs", "storage", "alarms", "downloads", "webNavigation"],
-  "host_permissions": ["http://127.0.0.1:8787/*", "http://localhost:8787/*"],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*",
+    "https://paca.goai.solutions/*"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"

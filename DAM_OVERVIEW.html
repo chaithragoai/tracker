@@ -1,0 +1,1227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DAM – Daily Activity Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Sora:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #060a14;
+      --bg-elevated: #0c1224;
+      --bg-card: rgba(16, 24, 48, 0.72);
+      --bg-card-hover: rgba(22, 34, 64, 0.9);
+      --navy: #0a1630;
+      --border: rgba(120, 160, 255, 0.12);
+      --border-strong: rgba(120, 180, 255, 0.28);
+      --text: #e8eefc;
+      --text-muted: #93a4c7;
+      --text-dim: #6b7c9e;
+      --cyan: #22d3ee;
+      --cyan-dim: rgba(34, 211, 238, 0.15);
+      --blue: #3b82f6;
+      --violet: #8b5cf6;
+      --violet-dim: rgba(139, 92, 246, 0.18);
+      --glow: rgba(59, 130, 246, 0.35);
+      --success: #34d399;
+      --warn: #fbbf24;
+      --danger: #fb7185;
+      --radius: 18px;
+      --radius-sm: 12px;
+      --shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+      --nav-h: 72px;
+      --font: "Outfit", system-ui, sans-serif;
+      --font-display: "Sora", "Outfit", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.6;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ambient background */
+    .bg-orbits {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      background:
+        radial-gradient(ellipse 80% 50% at 20% -10%, rgba(59, 130, 246, 0.22), transparent 55%),
+        radial-gradient(ellipse 60% 40% at 90% 10%, rgba(139, 92, 246, 0.18), transparent 50%),
+        radial-gradient(ellipse 50% 40% at 50% 100%, rgba(34, 211, 238, 0.08), transparent 55%),
+        linear-gradient(180deg, #060a14 0%, #080e1c 40%, #060a14 100%);
+    }
+    .bg-grid {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      background-image:
+        linear-gradient(rgba(120, 160, 255, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(120, 160, 255, 0.04) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, black, transparent 75%);
+      pointer-events: none;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { color: #67e8f9; }
+
+    .container {
+      width: min(1120px, calc(100% - 2.5rem));
+      margin-inline: auto;
+    }
+
+    /* Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      height: var(--nav-h);
+      display: flex;
+      align-items: center;
+      backdrop-filter: blur(18px) saturate(1.2);
+      background: rgba(6, 10, 20, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      width: min(1120px, calc(100% - 2.5rem));
+      margin-inline: auto;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      color: var(--text);
+      font-family: var(--font-display);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--cyan), var(--blue) 45%, var(--violet));
+      box-shadow: 0 0 24px rgba(34, 211, 238, 0.35);
+      position: relative;
+    }
+    .brand-mark::after {
+      content: "";
+      position: absolute;
+      inset: 9px;
+      border-radius: 4px;
+      border: 2px solid rgba(255,255,255,0.85);
+      border-right-color: transparent;
+      transform: rotate(45deg);
+    }
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.15rem 0.25rem;
+      justify-content: flex-end;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 500;
+      padding: 0.4rem 0.55rem;
+      border-radius: 999px;
+      transition: color 0.2s, background 0.2s;
+      white-space: nowrap;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: rgba(255,255,255,0.06);
+    }
+    .nav-toggle {
+      display: none;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 0.45rem 0.7rem;
+      cursor: pointer;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      padding: 5.5rem 0 4.5rem;
+      overflow: hidden;
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: -20% -10% auto;
+      height: 70%;
+      background:
+        radial-gradient(circle at 30% 40%, rgba(34, 211, 238, 0.12), transparent 40%),
+        radial-gradient(circle at 70% 30%, rgba(139, 92, 246, 0.16), transparent 42%);
+      filter: blur(8px);
+      pointer-events: none;
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 3rem;
+      align-items: center;
+      position: relative;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.35rem 0.8rem;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(34, 211, 238, 0.06);
+      color: var(--cyan);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 1.25rem;
+    }
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 12px var(--cyan);
+      animation: pulse 2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.85); }
+    }
+    .hero h1 {
+      font-family: var(--font-display);
+      font-size: clamp(2.4rem, 5vw, 3.75rem);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      margin: 0 0 1rem;
+    }
+    .hero h1 .grad {
+      background: linear-gradient(105deg, #fff 10%, var(--cyan) 45%, var(--violet) 90%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .tagline {
+      font-family: var(--font-display);
+      font-size: clamp(1.05rem, 2vw, 1.25rem);
+      font-weight: 500;
+      color: var(--text-muted);
+      margin: 0 0 1.25rem;
+      letter-spacing: -0.01em;
+    }
+    .hero-lead {
+      font-size: 1.08rem;
+      color: var(--text-muted);
+      max-width: 36rem;
+      margin: 0 0 2rem;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.85rem 1.25rem;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.2s, box-shadow 0.2s, background 0.2s;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .btn-primary {
+      color: #041018;
+      background: linear-gradient(135deg, #67e8f9, #38bdf8 45%, #a78bfa);
+      box-shadow: 0 10px 40px rgba(34, 211, 238, 0.35), inset 0 1px 0 rgba(255,255,255,0.35);
+    }
+    .btn-ghost {
+      color: var(--text);
+      background: rgba(255,255,255,0.04);
+      border-color: var(--border-strong);
+    }
+    .btn-ghost:hover { background: rgba(255,255,255,0.08); }
+
+    .hero-visual {
+      position: relative;
+      min-height: 360px;
+    }
+    .glass-panel {
+      position: relative;
+      border-radius: 24px;
+      border: 1px solid var(--border-strong);
+      background: linear-gradient(160deg, rgba(20, 32, 64, 0.9), rgba(10, 16, 36, 0.85));
+      box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,0.06);
+      padding: 1.35rem;
+      overflow: hidden;
+    }
+    .glass-panel::before {
+      content: "";
+      position: absolute;
+      top: -40%;
+      right: -20%;
+      width: 60%;
+      height: 80%;
+      background: radial-gradient(circle, rgba(139, 92, 246, 0.25), transparent 70%);
+      pointer-events: none;
+    }
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.1rem;
+      position: relative;
+    }
+    .panel-title {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .live-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--success);
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+    }
+    .metric-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+      position: relative;
+    }
+    .metric {
+      padding: 0.9rem;
+      border-radius: var(--radius-sm);
+      background: rgba(255,255,255,0.03);
+      border: 1px solid var(--border);
+    }
+    .metric-label { font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+    .metric-value { font-family: var(--font-display); font-size: 1.35rem; font-weight: 700; margin-top: 0.25rem; letter-spacing: -0.02em; }
+    .stream {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      position: relative;
+    }
+    .stream-item {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.7rem 0.85rem;
+      border-radius: 12px;
+      background: rgba(255,255,255,0.03);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+    .stream-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      background: var(--cyan-dim);
+      color: var(--cyan);
+    }
+    .stream-icon.violet { background: var(--violet-dim); color: #c4b5fd; }
+    .stream-meta { color: var(--text-dim); font-size: 0.75rem; }
+
+    /* Sections */
+    section {
+      padding: 5rem 0;
+      position: relative;
+    }
+    .section-label {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-bottom: 0.75rem;
+    }
+    .section-title {
+      font-family: var(--font-display);
+      font-size: clamp(1.85rem, 3.5vw, 2.55rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin: 0 0 1rem;
+      max-width: 18ch;
+    }
+    .section-lead {
+      color: var(--text-muted);
+      font-size: 1.05rem;
+      max-width: 40rem;
+      margin: 0 0 2.5rem;
+    }
+
+    .reveal {
+      opacity: 0;
+      transform: translateY(28px);
+      transition: opacity 0.7s ease, transform 0.7s ease;
+    }
+    .reveal.in {
+      opacity: 1;
+      transform: none;
+    }
+    .hero .reveal { opacity: 1; transform: none; }
+
+    /* Problem */
+    .problem-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.25rem;
+    }
+    .compare-card {
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 1.6rem 1.7rem;
+      backdrop-filter: blur(12px);
+      transition: border-color 0.25s, transform 0.25s, background 0.25s;
+    }
+    .compare-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-3px);
+      background: var(--bg-card-hover);
+    }
+    .compare-card.before { box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.08); }
+    .compare-card.after { box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.1); }
+    .compare-badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 0.3rem 0.65rem;
+      border-radius: 999px;
+      margin-bottom: 1rem;
+    }
+    .before .compare-badge { color: var(--danger); background: rgba(251, 113, 133, 0.12); }
+    .after .compare-badge { color: var(--cyan); background: var(--cyan-dim); }
+    .compare-card h3 {
+      font-family: var(--font-display);
+      font-size: 1.25rem;
+      margin: 0 0 1rem;
+      letter-spacing: -0.02em;
+    }
+    .compare-card ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+    }
+    .compare-card li {
+      display: flex;
+      gap: 0.7rem;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+    }
+    .compare-card li svg { flex-shrink: 0; margin-top: 0.15rem; }
+
+    /* Workflow */
+    .workflow {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    .wf-step {
+      display: grid;
+      grid-template-columns: 64px 1fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    .wf-rail {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .wf-node {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, rgba(34, 211, 238, 0.2), rgba(139, 92, 246, 0.25));
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      box-shadow: 0 0 28px rgba(59, 130, 246, 0.2);
+      font-weight: 700;
+      font-size: 0.85rem;
+      z-index: 1;
+    }
+    .wf-line {
+      width: 2px;
+      flex: 1;
+      min-height: 28px;
+      background: linear-gradient(180deg, rgba(34, 211, 238, 0.5), rgba(139, 92, 246, 0.35));
+      opacity: 0.7;
+    }
+    .wf-step:last-child .wf-line { display: none; }
+    .wf-body {
+      padding: 0.35rem 0 1.75rem;
+    }
+    .wf-body h3 {
+      margin: 0 0 0.4rem;
+      font-family: var(--font-display);
+      font-size: 1.15rem;
+      letter-spacing: -0.02em;
+    }
+    .wf-body p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+    }
+    .wf-sources {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    .chip {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.35rem 0.7rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.03);
+      color: var(--text-muted);
+    }
+
+    /* Feature cards */
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1rem;
+    }
+    .feature {
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 1.4rem 1.35rem;
+      transition: transform 0.25s, border-color 0.25s, background 0.25s, box-shadow 0.25s;
+      height: 100%;
+    }
+    .feature:hover {
+      transform: translateY(-4px);
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(34, 211, 238, 0.08);
+    }
+    .feature-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 1rem;
+      background: linear-gradient(145deg, var(--cyan-dim), var(--violet-dim));
+      color: var(--cyan);
+      border: 1px solid var(--border);
+    }
+    .feature h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.02rem;
+      font-family: var(--font-display);
+      letter-spacing: -0.015em;
+    }
+    .feature p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+
+    /* Attribution flow */
+    .attr-board {
+      display: grid;
+      gap: 0.85rem;
+      max-width: 820px;
+    }
+    .attr-row {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 0.85rem;
+      align-items: center;
+    }
+    .attr-if, .attr-then {
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.03);
+      padding: 1rem 1.15rem;
+      font-size: 0.92rem;
+      position: relative;
+    }
+    .attr-if::before,
+    .attr-then::before {
+      display: block;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 0.35rem;
+      opacity: 0.75;
+    }
+    .attr-if::before { content: "Condition"; color: var(--text-dim); }
+    .attr-then::before { content: "Result"; }
+    .attr-if { color: var(--text-muted); }
+    .attr-if strong { color: var(--text); font-weight: 600; }
+    .attr-then {
+      font-weight: 600;
+      border-color: transparent;
+    }
+    .attr-then.sticky { background: rgba(34, 211, 238, 0.1); color: #a5f3fc; border-color: rgba(34, 211, 238, 0.25); }
+    .attr-then.override { background: rgba(59, 130, 246, 0.12); color: #93c5fd; border-color: rgba(59, 130, 246, 0.3); }
+    .attr-then.ambiguous { background: rgba(251, 191, 36, 0.1); color: #fde68a; border-color: rgba(251, 191, 36, 0.28); }
+    .attr-then.unassigned { background: rgba(148, 163, 184, 0.1); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.25); }
+    .attr-then.idle { background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-color: rgba(139, 92, 246, 0.3); }
+    .attr-arrow {
+      color: var(--text-dim);
+      font-size: 1.25rem;
+      text-align: center;
+    }
+    .attr-note {
+      margin-top: 1.5rem;
+      padding: 1rem 1.2rem;
+      border-radius: var(--radius-sm);
+      border: 1px dashed var(--border-strong);
+      color: var(--text-muted);
+      font-size: 0.92rem;
+      background: rgba(255,255,255,0.02);
+    }
+
+    /* Benefits */
+    .benefits {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1rem;
+    }
+    .benefit {
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      border: 1px solid var(--border);
+      background: linear-gradient(165deg, rgba(16, 28, 56, 0.9), rgba(10, 16, 32, 0.7));
+      transition: transform 0.25s, border-color 0.25s;
+    }
+    .benefit:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+    }
+    .benefit-num {
+      font-family: var(--font-display);
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--cyan);
+      letter-spacing: 0.04em;
+      margin-bottom: 0.6rem;
+    }
+    .benefit h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.05rem;
+      font-family: var(--font-display);
+      letter-spacing: -0.015em;
+    }
+    .benefit p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+
+    /* Value finale */
+    .finale {
+      position: relative;
+      border-radius: 28px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      padding: clamp(2rem, 5vw, 3.5rem);
+      background:
+        radial-gradient(ellipse 80% 80% at 10% 20%, rgba(34, 211, 238, 0.15), transparent 50%),
+        radial-gradient(ellipse 70% 70% at 90% 80%, rgba(139, 92, 246, 0.2), transparent 50%),
+        linear-gradient(145deg, rgba(14, 22, 48, 0.95), rgba(8, 12, 28, 0.98));
+      box-shadow: var(--shadow);
+      text-align: center;
+    }
+    .finale h2 {
+      font-family: var(--font-display);
+      font-size: clamp(1.6rem, 3.2vw, 2.3rem);
+      letter-spacing: -0.03em;
+      margin: 0 0 1rem;
+      line-height: 1.2;
+    }
+    .finale p {
+      color: var(--text-muted);
+      font-size: 1.08rem;
+      max-width: 40rem;
+      margin: 0 auto 1.5rem;
+    }
+    .finale-quote {
+      font-family: var(--font-display);
+      font-size: clamp(1.1rem, 2.2vw, 1.35rem);
+      font-weight: 600;
+      color: var(--text);
+      max-width: 38rem;
+      margin: 0 auto 1.75rem;
+      line-height: 1.45;
+      letter-spacing: -0.015em;
+    }
+    .finale-tag {
+      display: inline-block;
+      font-weight: 600;
+      color: var(--cyan);
+      letter-spacing: 0.02em;
+    }
+
+    footer {
+      padding: 2.5rem 0 3.5rem;
+      border-top: 1px solid var(--border);
+      color: var(--text-dim);
+      font-size: 0.88rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 1rem;
+      align-items: center;
+    }
+
+    /* Back to top */
+    #toTop {
+      position: fixed;
+      right: 1.25rem;
+      bottom: 1.25rem;
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: rgba(12, 18, 36, 0.9);
+      color: var(--text);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(12px);
+      transition: opacity 0.25s, transform 0.25s, background 0.2s;
+      backdrop-filter: blur(10px);
+      z-index: 90;
+      box-shadow: 0 8px 30px rgba(0,0,0,0.35);
+    }
+    #toTop.show {
+      opacity: 1;
+      pointer-events: auto;
+      transform: none;
+    }
+    #toTop:hover { background: rgba(34, 211, 238, 0.15); color: var(--cyan); }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .hero-grid, .problem-grid { grid-template-columns: 1fr; }
+      .features, .benefits { grid-template-columns: 1fr 1fr; }
+      .hero-visual { min-height: auto; }
+      .attr-row { grid-template-columns: 1fr; }
+      .attr-arrow { transform: rotate(90deg); }
+    }
+    @media (max-width: 720px) {
+      .nav-links {
+        display: none;
+        position: absolute;
+        top: var(--nav-h);
+        left: 0;
+        right: 0;
+        flex-direction: column;
+        padding: 0.75rem 1.25rem 1.25rem;
+        background: rgba(6, 10, 20, 0.96);
+        border-bottom: 1px solid var(--border);
+      }
+      .nav-links.open { display: flex; }
+      .nav-toggle { display: inline-flex; }
+      .features, .benefits { grid-template-columns: 1fr; }
+      .section-title { max-width: none; }
+      .hero { padding-top: 3.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-orbits" aria-hidden="true"></div>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>DAM</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Open navigation" id="navToggle">Menu</button>
+      <nav class="nav-links" id="navLinks">
+        <a href="#problem">Problem</a>
+        <a href="#how">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#attribution">Attribution</a>
+        <a href="#employees">Employees</a>
+        <a href="#managers">Managers</a>
+        <a href="#value">Value</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 1. Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="reveal">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> Daily Activity Monitor</div>
+          <h1>DAM – <span class="grad">Daily Activity Monitor</span></h1>
+          <p class="tagline">Capture Automatically. Track Intelligently. Report Effortlessly.</p>
+          <p class="hero-lead">
+            DAM runs quietly in the background on your Mac, captures real work activity,
+            links it to the right PACA tasks, and turns it into clear weekly and card-wise
+            time reports — so you can focus on doing the work, not documenting it.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#how">See how DAM works</a>
+            <a class="btn btn-ghost" href="#value">Why it matters</a>
+          </div>
+        </div>
+        <div class="hero-visual reveal">
+          <div class="glass-panel">
+            <div class="panel-header">
+              <span class="panel-title">Live capture pipeline</span>
+              <span class="live-chip"><span class="eyebrow-dot" style="box-shadow:0 0 8px #34d399;background:#34d399"></span> Active</span>
+            </div>
+            <div class="metric-row">
+              <div class="metric">
+                <div class="metric-label">Sources</div>
+                <div class="metric-value">Mac + Chrome</div>
+              </div>
+              <div class="metric">
+                <div class="metric-label">Storage</div>
+                <div class="metric-value">PostgreSQL</div>
+              </div>
+            </div>
+            <div class="stream">
+              <div class="stream-item">
+                <div class="stream-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+                </div>
+                <div>
+                  <div>Mac Agent · frontmost app</div>
+                  <div class="stream-meta">Cursor, Chrome, and other apps</div>
+                </div>
+              </div>
+              <div class="stream-item">
+                <div class="stream-icon violet" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                </div>
+                <div>
+                  <div>Chrome Extension · page context</div>
+                  <div class="stream-meta">Titles, domains, engaged browsing</div>
+                </div>
+              </div>
+              <div class="stream-item">
+                <div class="stream-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h14"/></svg>
+                </div>
+                <div>
+                  <div>Sticky + evidence attribution</div>
+                  <div class="stream-meta">Task-wise time · idle excluded</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Problem -->
+    <section id="problem">
+      <div class="container">
+        <div class="reveal">
+          <span class="section-label">The problem</span>
+          <h2 class="section-title">Manual activity reporting steals focus from real work</h2>
+          <p class="section-lead">
+            In a normal workday, employees juggle tasks while also trying to remember what they
+            worked on, update status, estimate hours, and prepare reports. DAM removes that
+            second job.
+          </p>
+        </div>
+        <div class="problem-grid">
+          <article class="compare-card before reveal">
+            <span class="compare-badge">Before DAM</span>
+            <h3>Manual, memory-based reporting</h3>
+            <ul>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                Reconstruct the day from memory at the end of the afternoon
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                Manually update task status and estimate hours per card
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                Spend focused time preparing daily and weekly status write-ups
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                Gaps, forgotten sessions, and inconsistent estimates creep in
+              </li>
+            </ul>
+          </article>
+          <article class="compare-card after reveal">
+            <span class="compare-badge">With DAM</span>
+            <h3>Background capture, organized reports</h3>
+            <ul>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>
+                Activity is captured continuously while you work
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>
+                Time is attributed to selected PACA tasks using sticky context and evidence
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>
+                Weekly and card-wise reports are ready for review
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>
+                Unclear activity stays separate — never randomly assigned
+              </li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. How it works -->
+    <section id="how">
+      <div class="container">
+        <div class="reveal" style="text-align:center;margin-inline:auto;">
+          <span class="section-label">Architecture</span>
+          <h2 class="section-title" style="max-width:22ch;margin-inline:auto;">How DAM works end to end</h2>
+          <p class="section-lead" style="margin-inline:auto;">
+            Three capture and processing layers turn everyday computer use into
+            task-wise activity records — without inventing time or writing back to PACA.
+          </p>
+        </div>
+        <div class="workflow reveal">
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">1</div><div class="wf-line"></div></div>
+            <div class="wf-body">
+              <h3>Mac Agent + Chrome Extension</h3>
+              <p>The Mac Agent watches the frontmost application and idle/active state. The Chrome extension adds browser context such as page titles and domains.</p>
+              <div class="wf-sources">
+                <span class="chip">Mac Agent</span>
+                <span class="chip">Chrome Extension</span>
+              </div>
+            </div>
+          </div>
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">2</div><div class="wf-line"></div></div>
+            <div class="wf-body">
+              <h3>Automatic Activity Capture</h3>
+              <p>App sessions, browser sessions, and idle periods are recorded as they happen — no timesheet entry required.</p>
+            </div>
+          </div>
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">3</div><div class="wf-line"></div></div>
+            <div class="wf-body">
+              <h3>PostgreSQL Storage</h3>
+              <p>Events and sessions are stored centrally in PostgreSQL so history is durable, queryable, and available to reports.</p>
+            </div>
+          </div>
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">4</div><div class="wf-line"></div></div>
+            <div class="wf-body">
+              <h3>Sticky / Evidence-Based Task Attribution</h3>
+              <p>Measured work is associated with PACA tasks using the employee’s selected sticky card and supporting activity evidence (titles, URLs, project hints).</p>
+            </div>
+          </div>
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">5</div><div class="wf-line"></div></div>
+            <div class="wf-body">
+              <h3>Time Calculation</h3>
+              <p>Active app focus is measured exclusively. Detected idle is subtracted. Overlaps are not double-counted.</p>
+            </div>
+          </div>
+          <div class="wf-step">
+            <div class="wf-rail"><div class="wf-node">6</div></div>
+            <div class="wf-body">
+              <h3>Weekly &amp; Card-wise Reports</h3>
+              <p>The dashboard surfaces consolidated weekly totals and per-card measured activity — ready for review by employees and managers.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Features -->
+    <section id="features">
+      <div class="container">
+        <div class="reveal">
+          <span class="section-label">Capabilities</span>
+          <h2 class="section-title">Key features built into DAM</h2>
+          <p class="section-lead">
+            Features below match the live system: background capture, PACA-aware attribution,
+            idle-aware measurement, and report surfaces — without fabricated metrics.
+          </p>
+        </div>
+        <div class="features">
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
+            <h3>Automatic background tracking</h3>
+            <p>Captures activity while you work — no manual start/stop timer for each session.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg></div>
+            <h3>Application usage capture</h3>
+            <p>Records which apps were frontmost and for how long, including development tools like Cursor.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg></div>
+            <h3>Chrome browser activity</h3>
+            <p>Extension capture adds website context — domains, titles, and engaged browsing windows.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+            <h3>Active and idle detection</h3>
+            <p>Idle periods are detected and excluded from active work time so inactivity is not counted as effort.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11h6M9 15h4M8 5h8l1 4H7L8 5zM6 9h12v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9z"/></svg></div>
+            <h3>PACA task integration</h3>
+            <p>Reads PACA task lists and status (read-only) so activity can be organized against real work cards.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/></svg></div>
+            <h3>Sticky task attribution</h3>
+            <p>When you select an eligible In Progress card, measured work during that period is attributed to it.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3-3"/></svg></div>
+            <h3>Evidence-based attribution</h3>
+            <p>Titles, URLs, and project hints can strengthen — or, when clearly stronger, override — sticky assignment.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10M18 20V4M6 20v-4"/></svg></div>
+            <h3>Automatic time calculation</h3>
+            <p>Exclusive measured focus time is calculated per task window — overlaps are merged, not double-counted.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M8 3H3v5M3 16v5h5M16 21h5v-5M21 3l-7 7M3 21l7-7"/></svg></div>
+            <h3>Task switching &amp; intervals</h3>
+            <p>Switching sticky cards closes the previous interval and opens a new one — prior cards stop accumulating.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></div>
+            <h3>Weekly activity reports</h3>
+            <p>A consolidated weekly view of measured active time and attributed work across your cards.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h14"/></svg></div>
+            <h3>Card-wise activity reports</h3>
+            <p>Per-PACA-card measured totals and phase breakdowns for the selected day or range.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01M10.3 3.3 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.3a2 2 0 0 0-3.4 0z"/></svg></div>
+            <h3>Uncertain &amp; ambiguous handling</h3>
+            <p>Unclear or conflicting activity is kept for review — never randomly dumped onto a card.</p>
+          </article>
+          <article class="feature reveal">
+            <div class="feature-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></div>
+            <h3>PostgreSQL storage</h3>
+            <p>Activity, sessions, attribution intervals, and report inputs live in PostgreSQL for reliability.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Attribution -->
+    <section id="attribution">
+      <div class="container">
+        <div class="reveal">
+          <span class="section-label">Intelligence</span>
+          <h2 class="section-title">How activity attribution works</h2>
+          <p class="section-lead">
+            DAM does not guess randomly. Each measured slice of active work follows a clear
+            decision path based on sticky selection and evidence strength.
+          </p>
+        </div>
+        <div class="attr-board reveal">
+          <div class="attr-row">
+            <div class="attr-if"><strong>Weak evidence</strong> + exactly one covering selected sticky card</div>
+            <div class="attr-arrow" aria-hidden="true">→</div>
+            <div class="attr-then sticky">Attribute to that sticky card</div>
+          </div>
+          <div class="attr-row">
+            <div class="attr-if"><strong>Strong contrary evidence</strong> for a different eligible card</div>
+            <div class="attr-arrow" aria-hidden="true">→</div>
+            <div class="attr-then override">Evidence-based attribution can override sticky</div>
+          </div>
+          <div class="attr-row">
+            <div class="attr-if"><strong>Conflicting strong evidence</strong> for multiple cards</div>
+            <div class="attr-arrow" aria-hidden="true">→</div>
+            <div class="attr-then ambiguous">Keep activity ambiguous (review)</div>
+          </div>
+          <div class="attr-row">
+            <div class="attr-if"><strong>No covering sticky</strong> for the measured slice</div>
+            <div class="attr-arrow" aria-hidden="true">→</div>
+            <div class="attr-then unassigned">Keep activity unassigned</div>
+          </div>
+          <div class="attr-row">
+            <div class="attr-if"><strong>Detected idle</strong> overlapping app focus</div>
+            <div class="attr-arrow" aria-hidden="true">→</div>
+            <div class="attr-then idle">Exclude idle from active work time</div>
+          </div>
+        </div>
+        <p class="attr-note reveal">
+          Switching sticky cards closes the previous attribution interval immediately.
+          The previous card stops receiving new measured time; the newly selected card
+          starts a fresh interval. The same second is never counted twice.
+        </p>
+      </div>
+    </section>
+
+    <!-- 6. Employees -->
+    <section id="employees">
+      <div class="container">
+        <div class="reveal">
+          <span class="section-label">For employees</span>
+          <h2 class="section-title">Benefits for the people doing the work</h2>
+          <p class="section-lead">Less bookkeeping. More deep work. Clearer personal visibility into where time went.</p>
+        </div>
+        <div class="benefits">
+          <article class="benefit reveal"><div class="benefit-num">01</div><h3>Less manual daily reporting</h3><p>You no longer need to reconstruct every session by hand at the end of the day.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">02</div><h3>Saves time</h3><p>Minutes spent on timesheets and status drafting return to actual delivery work.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">03</div><h3>Automatic work-time tracking</h3><p>Measured active time is calculated from real app focus, with idle removed.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">04</div><h3>Personal work distribution</h3><p>Weekly and card-wise views show how effort spread across your PACA tasks.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">05</div><h3>Fewer forgotten activities</h3><p>Background capture keeps a durable trail even when the day gets busy.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">06</div><h3>More focus on real tasks</h3><p>DAM handles tracking and organizing so attention stays on shipping work.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Managers -->
+    <section id="managers">
+      <div class="container">
+        <div class="reveal">
+          <span class="section-label">For managers</span>
+          <h2 class="section-title">Benefits for leadership and reviews</h2>
+          <p class="section-lead">Organized visibility into activity and task-wise time — supporting reviews without depending only on memory-based updates.</p>
+        </div>
+        <div class="benefits">
+          <article class="benefit reveal"><div class="benefit-num">01</div><h3>Better activity visibility</h3><p>See which applications and work contexts were active during the period.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">02</div><h3>Task-wise time distribution</h3><p>Review measured time associated with individual PACA cards.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">03</div><h3>Easier daily &amp; weekly reviews</h3><p>Weekly and card-wise reports provide a consistent starting point for check-ins.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">04</div><h3>Workload understanding</h3><p>Spot how effort is spread across cards and where attention is concentrated.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">05</div><h3>Less dependency on manual status</h3><p>Captured records supplement — and reduce pressure on — handwritten updates.</p></article>
+          <article class="benefit reveal"><div class="benefit-num">06</div><h3>Evidence-based discussions</h3><p>Ambiguous and unassigned buckets stay visible instead of being silently forced onto a card.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. Value -->
+    <section id="value">
+      <div class="container">
+        <div class="finale reveal">
+          <span class="section-label">Overall value</span>
+          <h2>From manual timesheets to automated, evidence-based reporting</h2>
+          <p>
+            DAM transforms daily activity reporting from a memory-driven chore into a
+            continuous capture → attribution → report pipeline. Employees keep working.
+            Managers get organized visibility. Unclear time stays honest.
+          </p>
+          <p class="finale-quote">
+            “Instead of employees spending time documenting what they worked on, DAM automatically captures and organizes their work activity.”
+          </p>
+          <span class="finale-tag">Capture automatically. Track intelligently. Report effortlessly.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong style="color:var(--text)">DAM</strong> — Daily Activity Monitor</div>
+      <div>Project overview · Based on the live Mac Agent, Chrome extension, PostgreSQL, and report pipeline</div>
+    </div>
+  </footer>
+
+  <button type="button" id="toTop" aria-label="Back to top">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m5 15 7-7 7 7"/></svg>
+  </button>
+
+  <script>
+    (function () {
+      const navToggle = document.getElementById('navToggle');
+      const navLinks = document.getElementById('navLinks');
+      navToggle?.addEventListener('click', () => {
+        navLinks.classList.toggle('open');
+      });
+      navLinks?.querySelectorAll('a').forEach((a) => {
+        a.addEventListener('click', () => navLinks.classList.remove('open'));
+      });
+
+      const toTop = document.getElementById('toTop');
+      const onScroll = () => {
+        if (window.scrollY > 480) toTop.classList.add('show');
+        else toTop.classList.remove('show');
+      };
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+      toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+
+      const io = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((e) => {
+            if (e.isIntersecting) {
+              e.target.classList.add('in');
+              io.unobserve(e.target);
+            }
+          });
+        },
+        { threshold: 0.12, rootMargin: '0px 0px -40px 0px' }
+      );
+      document.querySelectorAll('.reveal').forEach((el, i) => {
+        el.style.transitionDelay = `${Math.min(i % 6, 5) * 0.05}s`;
+        io.observe(el);
+      });
+    })();
+  </script>
+</body>
+</html>

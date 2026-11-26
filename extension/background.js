@@ -1,7 +1,12 @@
 /**
- * Chrome MV3 service worker — tab sessions + operation relay to local server.
+ * Chrome MV3 service worker — tab sessions + Paca Chrome-session sync.
  */
 import { domainOf, isProtectedUrl, isExcluded as hostExcluded, sanitizeMetadata } from './lib/privacy.js';
+import { fetchAssignedViaChromeSession } from './lib/pacaSessionClient.js';
+import {
+  createDeviceCredentialManager,
+  deviceAuthorizationHeader,
+} from './lib/deviceCredentials.js';
 
 const DEFAULT_SERVER = 'http://127.0.0.1:8787';
 const BROWSER = 'Chrome';
@@ -10,177 +15,250 @@ const BROWSER = 'Chrome';
 const tabSessions = new Map();
 let trackingEnabled = true;
 let excludedDomains = new Set();
-/** @type {{ deviceId: string, deviceSecret: string, serverUrl: string } | null} */
-let deviceAuth = null;
+let serverUrl = DEFAULT_SERVER;
+
+function serverBase() {
+  return String(serverUrl || DEFAULT_SERVER).replace(/\/+$/, '');
+}
+
+const credentials = createDeviceCredentialManager({
+  storage: chrome.storage.local,
+  getServerBase: serverBase,
+  setServerUrl: (url) => {
+    serverUrl = url || DEFAULT_SERVER;
+  },
+});
+
+function applyStoredAuth(stored = {}) {
+  credentials.applyStoredAuth(stored);
+}
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const stored = await chrome.storage.local.get(['trackingEnabled', 'excludedDomains', 'deviceId', 'deviceSecret', 'serverUrl']);
+  const stored = await chrome.storage.local.get([
+    'trackingEnabled', 'excludedDomains', 'deviceId', 'deviceSecret', 'serverUrl',
+  ]);
   trackingEnabled = stored.trackingEnabled !== false;
   excludedDomains = new Set(stored.excludedDomains || []);
   applyStoredAuth(stored);
   await ensureHeartbeatAlarm();
+  await ensurePacaSessionAlarm();
   await ensureDeviceCredentials();
   await syncActiveTabs();
   await postHeartbeat();
+  setTimeout(() => { syncPacaSessionToTracker().catch(() => {}); }, 4000);
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  const stored = await chrome.storage.local.get(['deviceId', 'deviceSecret', 'serverUrl']);
+  const stored = await chrome.storage.local.get(['deviceId', 'deviceSecret', 'serverUrl', 'trackingEnabled', 'excludedDomains']);
+  trackingEnabled = stored.trackingEnabled !== false;
+  excludedDomains = new Set(stored.excludedDomains || []);
   applyStoredAuth(stored);
   await ensureHeartbeatAlarm();
+  await ensurePacaSessionAlarm();
   await ensureDeviceCredentials();
   await postHeartbeat();
   if (trackingEnabled) await syncActiveTabs();
+  setTimeout(() => { syncPacaSessionToTracker().catch(() => {}); }, 4000);
 });
-
-function applyStoredAuth(stored) {
-  if (stored?.deviceId && stored?.deviceSecret) {
-    deviceAuth = {
-      deviceId: stored.deviceId,
-      deviceSecret: stored.deviceSecret,
-      serverUrl: stored.serverUrl || DEFAULT_SERVER,
-    };
-  }
-}
-
-function serverBase() {
-  return deviceAuth?.serverUrl || DEFAULT_SERVER;
-}
-
-/** Load credentials from chrome.storage, else from local server bootstrap file (127.0.0.1 only). */
-async function ensureDeviceCredentials() {
-  if (deviceAuth?.deviceId && deviceAuth?.deviceSecret) return true;
-  const stored = await chrome.storage.local.get(['deviceId', 'deviceSecret', 'serverUrl']);
-  if (stored.deviceId && stored.deviceSecret) {
-    applyStoredAuth(stored);
-    return true;
-  }
-  try {
-    const res = await fetch(`${DEFAULT_SERVER}/api/local/device-config`);
-    if (!res.ok) return false;
-    const cfg = await res.json();
-    if (!cfg.device_id || !cfg.device_secret) return false;
-    deviceAuth = {
-      deviceId: cfg.device_id,
-      deviceSecret: cfg.device_secret,
-      serverUrl: cfg.server_url || DEFAULT_SERVER,
-    };
-    await chrome.storage.local.set({
-      deviceId: deviceAuth.deviceId,
-      deviceSecret: deviceAuth.deviceSecret,
-      serverUrl: deviceAuth.serverUrl,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureHeartbeatAlarm() {
-  await chrome.alarms.clear('mac-activity-heartbeat');
-  chrome.alarms.create('mac-activity-heartbeat', { periodInMinutes: 1 });
-}
-
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name !== 'mac-activity-heartbeat') return;
-  await postHeartbeat();
-});
-
-async function postHeartbeat() {
-  await postEvent({
-    type: 'extensionHeartbeat',
-    outcome: 'success',
-    browser: BROWSER,
-    metadata: { trackingEnabled: String(trackingEnabled) },
-  });
-}
 
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.trackingEnabled) trackingEnabled = changes.trackingEnabled.newValue !== false;
   if (changes.excludedDomains) excludedDomains = new Set(changes.excludedDomains.newValue || []);
+  if (changes.deviceId || changes.deviceSecret || changes.serverUrl) {
+    chrome.storage.local.get(['deviceId', 'deviceSecret', 'serverUrl']).then(applyStoredAuth);
+  }
 });
 
-chrome.tabs.onCreated.addListener(async (tab) => {
-  if (!trackingEnabled || tab.id == null) return;
-  // Session starts when URL is known / activated
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === 'mac-activity-heartbeat') {
+    await postHeartbeat();
+    return;
+  }
+  if (alarm.name === 'paca-session-sync') {
+    await syncPacaSessionToTracker();
+  }
 });
+
+async function ensureHeartbeatAlarm() {
+  const existing = await chrome.alarms.get('mac-activity-heartbeat');
+  if (existing) return;
+  chrome.alarms.create('mac-activity-heartbeat', { periodInMinutes: 1 });
+}
+
+async function ensurePacaSessionAlarm() {
+  const existing = await chrome.alarms.get('paca-session-sync');
+  if (existing) return;
+  chrome.alarms.create('paca-session-sync', { periodInMinutes: 5 });
+}
+
+async function ensureDeviceCredentials(opts = {}) {
+  const result = await credentials.ensureDeviceCredentials(opts);
+  return !!result.ok;
+}
+
+function sanitizeTasksForIngest(tasks) {
+  return (tasks || []).map((t) => {
+    const {
+      __rawTask: _raw,
+      cookie: _c,
+      cookies: _cs,
+      password: _p,
+      token: _tok,
+      access_token: _a,
+      refresh_token: _r,
+      authorization: _auth,
+      ...rest
+    } = t || {};
+    return rest;
+  });
+}
+
+function authFailureMessage(reason) {
+  switch (reason) {
+    case 'server_unavailable':
+      return 'Tracker server unavailable';
+    case 'malformed_device_config':
+      return 'Local device config was invalid';
+    case 'credential_refresh_failed':
+    case 'invalid_device_credentials':
+    case 'unknown_device':
+    case 'device_revoked':
+      return 'Device credentials rejected — re-sync local credentials';
+    case 'no_local_credentials':
+    case 'local_config_disabled':
+    case 'device_inactive':
+      return 'Local device credentials unavailable';
+    default:
+      return reason ? `Device enrollment failed (${reason})` : 'Device not enrolled — cannot sync to Tracker';
+  }
+}
+
+/**
+ * Fetch assigned Paca cards via Chrome session cookies, then ingest locally.
+ * Never reads or forwards HttpOnly cookie values.
+ * On 401 invalid_device_credentials: refresh from /api/local/device-config once and retry once.
+ */
+async function syncPacaSessionToTracker() {
+  const collected = await fetchAssignedViaChromeSession();
+
+  // Never POST empty snapshots as success — server also rejects them.
+  const tasks = sanitizeTasksForIngest(collected.needsLogin ? [] : (collected.tasks || []));
+  const payload = {
+    ok: collected.ok !== false && !collected.needsLogin,
+    needsLogin: !!collected.needsLogin,
+    message: collected.message || null,
+    user: collected.user
+      ? { username: collected.user.username || null, id: collected.user.id || null }
+      : null,
+    projectCount: collected.projectCount || 0,
+    errors: (collected.errors || []).slice(0, 20),
+    tasks,
+    source: 'paca_session',
+    readOnly: true,
+  };
+
+  try {
+    const result = await credentials.fetchWithDeviceAuth((auth) => fetch(`${serverBase()}/api/paca/session-sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: deviceAuthorizationHeader(auth),
+      },
+      body: JSON.stringify(payload),
+    }));
+
+    if (!result.response && result.reason) {
+      await chrome.storage.local.set({
+        pacaSessionStatus: {
+          ok: false,
+          needsLogin: !!collected.needsLogin,
+          message: authFailureMessage(result.reason),
+          taskCount: payload.tasks.length,
+          username: payload.user?.username || null,
+          credentialsRefreshed: !!result.refreshed,
+          at: new Date().toISOString(),
+        },
+      });
+      return { ok: false, reason: result.reason, collected, refreshed: !!result.refreshed };
+    }
+
+    const body = result.body || {};
+    const httpOk = !!result.response?.ok;
+    const syncOk = !!(httpOk && body.ok !== false && !body.needsLogin && !result.reason);
+    await chrome.storage.local.set({
+      pacaSessionStatus: {
+        ok: syncOk,
+        needsLogin: !!(collected.needsLogin || body.needsLogin),
+        taskCount: body.taskCount ?? payload.tasks.length,
+        message: result.reason
+          ? authFailureMessage(result.reason)
+          : (body.message || collected.message || null),
+        username: payload.user?.username || null,
+        credentialsRefreshed: !!result.refreshed,
+        at: new Date().toISOString(),
+      },
+    });
+    return {
+      ok: syncOk,
+      body,
+      collected,
+      refreshed: !!result.refreshed,
+      status: result.status,
+      reason: result.reason || null,
+    };
+  } catch {
+    await chrome.storage.local.set({
+      pacaSessionStatus: {
+        ok: false,
+        needsLogin: !!collected.needsLogin,
+        message: 'Tracker server unavailable',
+        at: new Date().toISOString(),
+      },
+    });
+    return { ok: false, reason: 'server_unavailable', collected };
+  }
+}
+
+async function postHeartbeat() {
+  try {
+    await credentials.fetchWithDeviceAuth((auth) => fetch(`${serverBase()}/api/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: deviceAuthorizationHeader(auth),
+      },
+      body: JSON.stringify({
+        id: crypto.randomUUID(),
+        timestamp: new Date().toISOString(),
+        source: 'chrome-extension',
+        type: 'extensionHeartbeat',
+        outcome: 'success',
+        browser: BROWSER,
+        metadata: { semantic: 'extension_heartbeat' },
+      }),
+    }));
+  } catch {
+    /* offline */
+  }
+}
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   if (!trackingEnabled) return;
-  // Active-tab timing: end other open tab sessions so background tabs do not keep accumulating time.
-  await endInactiveTabSessions(tabId, 'deactivated');
   try {
     const tab = await chrome.tabs.get(tabId);
     await startOrUpdateTabSession(tab, 'activated');
-  } catch {
-    // Tab may be gone
-  }
+  } catch { /* gone */ }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (!trackingEnabled) return;
   if (changeInfo.status === 'complete' || changeInfo.url || changeInfo.title) {
     await startOrUpdateTabSession(tab, changeInfo.url ? 'navigated' : 'updated');
-    if (changeInfo.status === 'complete') {
-      await postEvent({
-        type: 'navigation',
-        outcome: 'success',
-        browser: BROWSER,
-        tabSessionId: tabSessions.get(tabId)?.sessionId,
-        tab: tabPayload(tab),
-        metadata: { phase: 'complete' },
-      });
-    }
   }
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await endTabSession(tabId, 'closed');
-});
-
-chrome.webNavigation?.onErrorOccurred?.addListener(async (details) => {
-  if (details.frameId !== 0) return;
-  const session = tabSessions.get(details.tabId);
-  await postEvent({
-    type: 'navigation',
-    outcome: 'failure',
-    browser: BROWSER,
-    tabSessionId: session?.sessionId,
-    metadata: {
-      error: details.error,
-      url: details.url,
-      semantic: 'page_load_error',
-    },
-  });
-});
-
-chrome.downloads?.onCreated?.addListener(async (item) => {
-  if (!trackingEnabled) return;
-  await postEvent({
-    type: 'download',
-    outcome: 'unknown',
-    browser: BROWSER,
-    metadata: {
-      semantic: 'download_started',
-      filename: item.filename ? item.filename.split('/').pop() : undefined,
-      mime: item.mime,
-      // Never store full local paths beyond basename
-    },
-  });
-});
-
-chrome.downloads?.onChanged?.addListener(async (delta) => {
-  if (!trackingEnabled || !delta.state) return;
-  const state = delta.state.current;
-  let outcome = 'unknown';
-  if (state === 'complete') outcome = 'success';
-  if (state === 'interrupted') outcome = 'failure';
-  await postEvent({
-    type: 'download',
-    outcome,
-    browser: BROWSER,
-    metadata: { semantic: 'download_state', state },
-  });
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -192,31 +270,42 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const res = await fetch(`${serverBase()}/api/tracking/health`, { method: 'GET' });
         serverOk = res.ok;
-        health = await res.json();
+        health = await res.json().catch(() => null);
       } catch {
         serverOk = false;
       }
+      const stored = await chrome.storage.local.get(['pacaSessionStatus']);
+      const auth = credentials.getAuth();
       sendResponse({
         trackingEnabled,
         server: serverBase(),
         serverOk,
         health,
-        deviceId: deviceAuth?.deviceId || null,
-        enrolled: Boolean(deviceAuth?.deviceId),
+        deviceId: auth?.deviceId || null,
+        enrolled: Boolean(auth?.deviceId),
+        pacaSession: stored.pacaSessionStatus || null,
       });
-      return;
-    }
-    if (message?.type === 'syncDeviceCredentials') {
-      deviceAuth = null;
-      await chrome.storage.local.remove(['deviceId', 'deviceSecret', 'serverUrl']);
-      const ok = await ensureDeviceCredentials();
-      sendResponse({ ok, deviceId: deviceAuth?.deviceId || null });
       return;
     }
     if (message?.type === 'setTracking') {
       trackingEnabled = !!message.enabled;
       await chrome.storage.local.set({ trackingEnabled });
       sendResponse({ trackingEnabled });
+      return;
+    }
+    if (message?.type === 'syncPacaSession') {
+      const result = await syncPacaSessionToTracker();
+      sendResponse(result);
+      return;
+    }
+    if (message?.type === 'syncCreds') {
+      // Force refresh from /api/local/device-config — do not trust stored secrets.
+      const result = await credentials.ensureDeviceCredentials({ forceRefresh: true });
+      sendResponse({
+        ok: !!result.ok,
+        deviceId: result.deviceId || credentials.getAuth()?.deviceId || null,
+        reason: result.ok ? null : (result.reason || 'credential_refresh_failed'),
+      });
       return;
     }
     if (message?.type === 'pageOperation') {
@@ -253,13 +342,6 @@ async function syncActiveTabs() {
   }
 }
 
-async function endInactiveTabSessions(activeTabId, reason) {
-  const toEnd = [...tabSessions.keys()].filter((id) => id !== activeTabId);
-  for (const id of toEnd) {
-    await endTabSession(id, reason);
-  }
-}
-
 async function startOrUpdateTabSession(tab, reason) {
   if (!tab?.id || !tab.url) return;
   if (isProtectedUrl(tab.url) || isExcluded(tab.url)) return;
@@ -268,7 +350,6 @@ async function startOrUpdateTabSession(tab, reason) {
   const existing = tabSessions.get(tab.id);
 
   if (existing && existing.url === tab.url) {
-    // Title-only update
     existing.title = tab.title || existing.title;
     tabSessions.set(tab.id, existing);
     return;
@@ -280,14 +361,13 @@ async function startOrUpdateTabSession(tab, reason) {
 
   const sessionId = crypto.randomUUID();
   const startedAt = new Date().toISOString();
-  const record = {
+  tabSessions.set(tab.id, {
     sessionId,
     url: tab.url,
     title: tab.title || '',
     domain,
     startedAt,
-  };
-  tabSessions.set(tab.id, record);
+  });
 
   await postEvent({
     type: 'tabSessionStarted',
@@ -343,33 +423,24 @@ function isExcluded(url) {
 }
 
 async function postEvent(event) {
-  const ready = await ensureDeviceCredentials();
-  if (!ready || !deviceAuth) {
-    console.warn('Mac Activity Tracker: device not enrolled — event not sent');
-    return;
-  }
   const payload = {
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     source: 'chrome-extension',
     ...event,
   };
-  // Never send a client-chosen device_id; server attributes from Authorization.
-  delete payload.device_id;
-  delete payload.deviceId;
   try {
-    const res = await fetch(`${serverBase()}/api/events`, {
+    const headers = { 'Content-Type': 'application/json' };
+    const auth = credentials.getAuth();
+    if (auth?.deviceId && auth?.deviceSecret) {
+      headers.Authorization = deviceAuthorizationHeader(auth);
+    }
+    await fetch(`${serverBase()}/api/events`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Device ${deviceAuth.deviceId} ${deviceAuth.deviceSecret}`,
-      },
+      headers,
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      console.warn('Mac Activity Tracker: event rejected', res.status);
-    }
   } catch {
-    // Server may be offline — drop for now (local queue can be added later)
+    /* offline */
   }
 }

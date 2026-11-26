@@ -26,7 +26,9 @@ esac
 
 if [[ "$SCOPE" == "all" || "$SCOPE" == "agent" ]]; then
   cd "$ROOT/mac-agent"
-  swift build -c release --product MacActivityAgent
+  # --disable-sandbox: SwiftPM's sandbox-exec fails when nested under Cursor/agent sandboxes.
+  export SWIFT_DISABLE_SANDBOX=1
+  swift build -c release --product MacActivityAgent --disable-sandbox
   BIN="$ROOT/mac-agent/.build/release/MacActivityAgent"
   sync
   # Ensure the Mach-O is readable before launchd exec (avoids rare dyld hang on a mid-write binary).

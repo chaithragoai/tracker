@@ -1,0 +1,42 @@
+{
+  "note": "Local-only card evidence lexicon. Not sent to Paca. Override or extend per environment.",
+  "byCardKey": {
+    "IP-16": {
+      "strong": [
+        "mac activity tracker",
+        ":8787",
+        "127.0.0.1:8787",
+        "localhost:8787",
+        "activity tracker",
+        "ip-16"
+      ],
+      "medium": [
+        "device auth recovery",
+        "mac-agent",
+        "macactivity",
+        "activity_capture",
+        "paca_card_attribution"
+      ],
+      "projectBasenames": ["tracker"]
+    },
+    "ACS-42": {
+      "strong": [
+        "schedule management",
+        ":5173",
+        "127.0.0.1:5173",
+        "localhost:5173",
+        "schedule app context",
+        "schedule%20mgmt",
+        "schedule mgmt",
+        "acs-42"
+      ],
+      "medium": [
+        "ai contractor schedule",
+        "ngrid",
+        "contractor scheduler",
+        "schedule_management"
+      ],
+      "projectBasenames": ["schedule mgmt", "schedule-mgmt", "Schedule_Management"]
+    }
+  }
+}
