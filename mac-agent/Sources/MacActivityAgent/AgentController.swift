@@ -46,6 +46,8 @@ final class AgentController {
         monitor.onFrontmostChanged = { [weak self] app in
             guard let self else { return }
             self.lastFrontmost = app
+            // App activation is not HID — do not clear idle here.
+            self.idleMonitor.noteFrontmostChanged()
             let title = WindowTitleSampler.title(for: app)
             self.lastWindowTitle = title
             for var event in self.sessions.noteFrontmost(app) {
@@ -74,6 +76,8 @@ final class AgentController {
 
         monitor.onDidWake = { [weak self] in
             guard let self else { return }
+            // Valid recovery: clear IdleMonitor local state + emit idleEnded via SessionManager.noteWake.
+            self.idleMonitor.endIdleForRecovery()
             let front = self.monitor.currentFrontmost()
             self.lastFrontmost = front
             for event in self.sessions.noteWake(frontmost: front) {

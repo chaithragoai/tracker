@@ -1,25 +1,31 @@
 import { getLocalContext } from '../db/pg/database.js';
-import { getAnalytics, formatDuration } from './analytics.js';
+import { getAnalytics, formatDuration, idleWindowsFromRows, unionIntervalSeconds } from './analytics.js';
 import { refreshDailySummary } from './events.js';
+import { localDayBounds } from './reportTimezone.js';
 
 /** Deterministic daily briefing from recorded sessions only. */
 export async function buildDailyBriefing(db, day, { now = Date.now() } = {}) {
-  const from = `${day}T00:00:00.000Z`;
-  const to = `${day}T23:59:59.999Z`;
-  await refreshDailySummary(db, day);
+  const bounds = localDayBounds(day);
+  const from = new Date(bounds.fromMs).toISOString();
+  const to = new Date(bounds.toMs).toISOString();
+  await refreshDailySummary(db, day, { now });
   const analytics = await getAnalytics(db, { from, to, now });
-  const idle = (await db.prepare(`
-    SELECT COALESCE(SUM(duration_seconds),0) AS s FROM idle_periods
-    WHERE substr(started_at,1,10)=?
-  `).get(day)).s;
+  const idleRows = await db.prepare(`
+    SELECT started_at, ended_at FROM idle_periods
+    WHERE started_at < ? AND (ended_at IS NULL OR ended_at > ?)
+  `).all(to, from);
+  const idle = unionIntervalSeconds(idleWindowsFromRows(idleRows, now, {
+    fromMs: bounds.fromMs,
+    toMs: bounds.toMs,
+  }));
   const gaps = await db.prepare(`
     SELECT COUNT(*) AS c, COALESCE(SUM(duration_seconds),0) AS s FROM tracking_gaps
-    WHERE substr(started_at,1,10)=?
-  `).get(day);
+    WHERE started_at >= ? AND started_at < ?
+  `).get(from, to);
   const switches = (await db.prepare(`
     SELECT COUNT(*) AS c FROM events
-    WHERE substr(timestamp,1,10)=? AND type='sessionStarted'
-  `).get(day)).c;
+    WHERE timestamp >= ? AND timestamp < ? AND type='sessionStarted'
+  `).get(from, to)).c;
 
   const facts = [
     `Recorded foreground app time: ${formatDuration(analytics.summary.totalTrackedAppSeconds)}.`,
@@ -49,6 +55,8 @@ export async function buildDailyBriefing(db, day, { now = Date.now() } = {}) {
 
   const briefing = {
     day,
+    timeZone: bounds.timeZone,
+    range: { fromIso: from, toIso: to },
     generated_at: new Date(now).toISOString(),
     kind: 'deterministic',
     facts,

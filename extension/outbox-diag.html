@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DAM Outbox Diagnostics</title>
+</head>
+<body>
+  <h1>DAM Outbox Diagnostics</h1>
+  <pre id="out">loading…</pre>
+  <script>
+    (async () => {
+      const out = document.getElementById('out');
+      function show(obj) {
+        out.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+      }
+      async function send(msg, attempts) {
+        let lastErr = null;
+        for (let i = 0; i < (attempts || 8); i++) {
+          try {
+            const result = await Promise.race([
+              chrome.runtime.sendMessage(msg),
+              new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000)),
+            ]);
+            if (chrome.runtime.lastError) throw new Error(chrome.runtime.lastError.message);
+            return result;
+          } catch (err) {
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+          }
+        }
+        throw lastErr || new Error('send_failed');
+      }
+      try {
+        const params = new URLSearchParams(location.search);
+        if (params.get('enqueue') === '1') {
+          const id = params.get('id') || crypto.randomUUID();
+          const kind = params.get('kind') || 'events';
+          const payload = kind === 'chatgpt-live'
+            ? {
+                id,
+                conversationId: params.get('conversationId') || 'dam-outbox-test',
+                title: 'DAM outbox reliability test',
+                urlPath: '/c/dam-outbox-test',
+                messages: [{
+                  role: 'user',
+                  content: params.get('content') || ('DAM_OUTBOX_RETRY_MARKER_' + id),
+                  externalMessageId: params.get('externalMessageId') || ('outbox-' + id),
+                }],
+              }
+            : {
+                id,
+                timestamp: new Date().toISOString(),
+                source: 'chrome-extension',
+                type: params.get('eventType') || 'tabSessionStarted',
+                outcome: 'success',
+                browser: 'Chrome',
+                metadata: {
+                  semantic: 'outbox_reliability_test',
+                  marker: params.get('content') || ('DAM_OUTBOX_EVENT_' + id),
+                },
+              };
+          const queued = await send({
+            type: 'outboxEnqueueTest',
+            kind,
+            payload,
+            reason: 'diag_enqueue',
+          });
+          show({ queued, payloadId: id, kind });
+          return;
+        }
+        if (params.get('flush') === '1') {
+          const result = await send({ type: 'outboxFlush', force: true });
+          show(result);
+          return;
+        }
+        const stats = await send({ type: 'outboxStats' });
+        show(stats);
+      } catch (err) {
+        show({ error: String(err && err.message || err) });
+      }
+    })();
+  </script>
+</body>
+</html>

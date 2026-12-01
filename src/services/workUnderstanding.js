@@ -24,6 +24,7 @@ import {
   unionIntervalSeconds,
   activityCeilingMs,
 } from './analytics.js';
+import { localDayBounds, formatLocalDate } from './reportTimezone.js';
 import {
   WORK_PHASE_KEYS,
   WORK_PHASE_LABELS,
@@ -32,13 +33,18 @@ import {
   buildClassificationRecord,
   privacySafeAiText,
   textMatchesPhasePattern,
+  SOURCE_FILE_RE,
+  DOC_FILE_RE,
+  DOC_NAME_RE,
+  TEST_FILE_RE,
 } from './workClassification.js';
 import { isPrPilotDomain, parsePrPilotContext, prPilotPhaseHint, websiteDisplayName } from './prPilot.js';
 import { getLocalContext } from '../db/pg/database.js';
 
 const GAP_SPLIT_MS = 45 * 60 * 1000; // merge related fragments across short breaks
 const CATEGORY_GAP_MS = 12 * 60 * 1000;
-const CODE_FILE_RE = /\.(swift|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|h|m|mm|css|scss|html|vue|svelte|json|yml|yaml|toml|md|sql)\b/i;
+/** Source-only (Markdown is documentation — see DOC_FILE_RE / SOURCE_FILE_RE). */
+const CODE_FILE_RE = /\.(swift|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|h|m|mm|css|scss|html|vue|svelte|json|yml|yaml|toml|sql)\b/i;
 
 /** Human labels for stored category keys. */
 export const WORK_KIND_LABELS = {
@@ -84,12 +90,18 @@ const MEETING_DOMAINS = [
 ];
 const HR_ADMIN_DOMAINS = ['people.zoho.', 'zoho.in', 'okta.com', 'passportindia.gov'];
 
+/**
+ * Civil-day bounds for work reports (Step 20: Asia/Kolkata, not UTC midnight).
+ * Name retained for callers; window is [00:00 IST, next 00:00 IST).
+ */
 export function dayBoundsUtc(day) {
+  const b = localDayBounds(day);
   return {
-    from: `${day}T00:00:00.000Z`,
-    to: `${day}T23:59:59.999Z`,
-    fromMs: Date.parse(`${day}T00:00:00.000Z`),
-    toMs: Date.parse(`${day}T23:59:59.999Z`),
+    from: new Date(b.fromMs).toISOString(),
+    to: new Date(b.toMs).toISOString(),
+    fromMs: b.fromMs,
+    toMs: b.toMs,
+    timeZone: b.timeZone,
   };
 }
 
@@ -169,18 +181,23 @@ export function parseIdeContext(windowTitle, projectHint) {
       if (cand && !skip.has(cand.toLowerCase())) out.project = cand.slice(0, 80);
     }
   }
-  if (CODE_FILE_RE.test(title) || /\.(swift|ts|tsx|js|jsx|py|go|rs)\b/i.test(title)) out.hasCodeFile = true;
-  if (/\b(test|spec|e2e)\b/i.test(title) || /\.(test|spec)\./i.test(title)) {
+  // Match extensions even when Cursor appends " — app" after the filename.
+  if (CODE_FILE_RE.test(blob) || CODE_FILE_RE.test(title)) out.hasCodeFile = true;
+  if (TEST_FILE_RE.test(blob) || /\b(test|spec|e2e)\b/i.test(title)) {
     out.hasTestFile = true;
     out.signals.add('test');
   }
-  if (/\b(package\.json|toml|yml|yaml|dockerfile|makefile|tsconfig|webpack|vite\.config)\b/i.test(title)) {
+  if (/\b(package\.json|dockerfile|makefile|tsconfig|webpack|vite\.config)\b/i.test(blob)) {
     out.hasConfigFile = true;
     out.signals.add('config');
   }
-  if (/\.(md|txt|rst)$/i.test(title) || /\breadme\b/i.test(title)) {
+  if (DOC_FILE_RE.test(blob) || DOC_NAME_RE.test(blob)) {
     out.hasDocFile = true;
     out.signals.add('docs');
+  }
+  // Markdown/report titles are documentation, not source — clear code flag when only docs.
+  if (out.hasDocFile && out.hasCodeFile && !SOURCE_FILE_RE.test(blob.replace(DOC_FILE_RE, ''))) {
+    out.hasCodeFile = false;
   }
   for (const h of titleSignals(title)) out.signals.add(h);
   if (out.hasCodeFile) out.signals.add('code');
@@ -506,25 +523,62 @@ export function classifyWorkKind({
 
   const reliable = confidence === 'medium' || confidence === 'high';
   let phase = categoryToPhase(best, { confidence, reliable });
-  const hasStrongDevTools = !!(aiScore && (aiScore.strongDevToolScore >= 7 || aiScore.fileEditCount > 0));
+  const hasStrongDevTools = !!(aiScore && (aiScore.strongDevToolScore >= 7));
+  const hasStrongDocTools = !!(aiScore && (aiScore.strongDocToolScore >= 7));
+  const hasStrongTestTools = !!(aiScore && (aiScore.strongTestToolScore >= 6));
+  const hasFileEditEvidence = !!(aiScore && aiScore.fileEditCount > 0);
   const aiPhase = aiScore?.bestPhase;
   const aiPhaseOk = aiPhase && aiPhase !== 'uncertain' && aiScore.bestPhaseScore >= 5;
-  // Strong AI phase can refine soft categories. File-edit / Write evidence keeps
-  // Development unless Testing/Debugging/Documentation clearly dominate.
-  if (reliable && hasStrongDevTools) {
-    const ps = aiScore.phaseScores || {};
-    const testingLeads = (ps.testing || 0) >= (ps.development || 0) + 5;
-    const debuggingLeads = (ps.debugging || 0) >= (ps.development || 0) + 5;
-    const docsLead = (ps.documentation || 0) >= (ps.development || 0) + 5;
-    if (testingLeads) phase = 'testing';
-    else if (debuggingLeads) phase = 'debugging';
-    else if (docsLead) phase = 'documentation';
-    else if (phase === 'uncertain' || phase === 'research' || phase === 'planning' || phase === 'testing' || phase === 'development') {
+  const ps = aiScore?.phaseScores || {};
+
+  // Window-title file type (observed) — stronger than chat keywords alone.
+  if (reliable && anyDocFile && !anyCodeFile && !hasStrongDevTools && !hasStrongTestTools) {
+    if (phase === 'uncertain' || phase === 'research' || phase === 'planning' || phase === 'development') {
+      phase = 'documentation';
+    }
+  } else if (reliable && anyCodeFile && !anyDocFile && !hasStrongDocTools && !hasStrongTestTools) {
+    if (phase === 'uncertain' || phase === 'research' || phase === 'planning') {
       phase = 'development';
     }
-  } else if (reliable && aiPhaseOk && (phase === 'uncertain' || phase === 'research' || phase === 'development')) {
-    if (['planning', 'debugging', 'testing', 'documentation', 'research', 'development'].includes(aiPhase)) {
-      phase = aiPhase;
+  } else if (reliable && anyTestFile && !hasStrongDevTools) {
+    if (phase === 'uncertain' || phase === 'research' || phase === 'planning') {
+      phase = 'testing';
+    }
+  }
+
+  // Strong tool evidence. Doc/test edits win over planning chat; source edits → Development
+  // unless Testing/Debugging/Documentation clearly dominate by score margin.
+  if (reliable && (hasStrongDevTools || hasStrongDocTools || hasStrongTestTools || hasFileEditEvidence)) {
+    const testingLeads = (ps.testing || 0) >= Math.max(ps.development || 0, ps.documentation || 0) + 5;
+    const debuggingLeads = (ps.debugging || 0) >= Math.max(ps.development || 0, ps.documentation || 0) + 5;
+    const docsLead = hasStrongDocTools
+      || ((ps.documentation || 0) >= (ps.development || 0) + 3 && (ps.documentation || 0) >= (ps.testing || 0));
+    if (testingLeads || hasStrongTestTools && (ps.testing || 0) >= (ps.development || 0)) {
+      phase = 'testing';
+    } else if (debuggingLeads) {
+      phase = 'debugging';
+    } else if (docsLead) {
+      phase = 'documentation';
+    } else if (hasStrongDevTools || (hasFileEditEvidence && anyCodeFile)) {
+      if (phase === 'uncertain' || phase === 'research' || phase === 'planning' || phase === 'development') {
+        phase = 'development';
+      }
+    }
+  } else if (reliable && aiPhaseOk) {
+    // Chat/AI keywords may refine uncertain/research only — never demote
+    // Development/Documentation/Testing/Debugging to Planning from prompt wording.
+    const hardPhases = new Set(['development', 'documentation', 'testing', 'debugging']);
+    if (!hardPhases.has(phase) && (phase === 'uncertain' || phase === 'research')) {
+      if (['planning', 'debugging', 'testing', 'documentation', 'research', 'development'].includes(aiPhase)) {
+        phase = aiPhase;
+      }
+    } else if (hardPhases.has(phase) && ['debugging', 'testing', 'documentation', 'development'].includes(aiPhase)) {
+      // Allow peer refinement among hard phases when AI score clearly leads
+      const currentScore = ps[phase] || 0;
+      const aiScoreVal = ps[aiPhase] || 0;
+      if (aiPhase !== phase && aiScoreVal >= currentScore + 5) {
+        phase = aiPhase;
+      }
     }
   }
 
@@ -790,10 +844,16 @@ export async function groupWorkActivity(db, day, { now = Date.now(), fromMs = nu
   });
 
   let status = {};
+  let checkInLastAtMs = null;
   try {
     {
       const { deviceId } = getLocalContext();
       status = await db.prepare(`SELECT last_mac_event_at, last_chrome_event_at FROM tracker_status WHERE device_id = ?`).get(deviceId) || {};
+      const device = await db.prepare(
+        'SELECT last_check_in_at FROM devices WHERE id = ?',
+      ).get(deviceId);
+      const cin = device?.last_check_in_at ? Date.parse(device.last_check_in_at) : NaN;
+      if (Number.isFinite(cin)) checkInLastAtMs = cin;
     }
   } catch {
     status = {};
@@ -805,9 +865,18 @@ export async function groupWorkActivity(db, day, { now = Date.now(), fromMs = nu
   const toIso = new Date(rangeTo).toISOString();
   const appSessions = await queryOverlappingSessions(db, 'app_sessions', fromIso, toIso);
   const tabSessions = await queryOverlappingSessions(db, 'tab_sessions', fromIso, toIso);
+  const macLastEventAtMs = status.last_mac_event_at
+    ? Date.parse(status.last_mac_event_at)
+    : null;
   const idleWindows = idleWindowsFromRows(
     await queryOverlappingIdlePeriods(db, fromIso, toIso),
     now,
+    {
+      fromMs: rangeFrom,
+      toMs: rangeTo,
+      macLastEventAtMs: Number.isFinite(macLastEventAtMs) ? macLastEventAtMs : null,
+      checkInLastAtMs,
+    },
   );
 
   const events = await db.prepare(`
@@ -1387,7 +1456,7 @@ export async function addWorkNote(db, { day, body, workSessionId = null }) {
   const id = crypto.randomUUID();
   const text = String(body || '').trim();
   if (!text) throw new Error('note_required');
-  const d = day || new Date().toISOString().slice(0, 10);
+  const d = day || formatLocalDate(Date.now());
   const { employeeId } = getLocalContext();
   await db.prepare(`
     INSERT INTO work_notes (id, employee_id, work_session_id, day, body) VALUES (?, ?, ?, ?, ?)

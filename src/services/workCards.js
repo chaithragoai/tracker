@@ -6,6 +6,7 @@
 import { unionIntervalSeconds, clippedSessionSeconds, formatDuration } from './analytics.js';
 import { classifyWorkKind } from './workUnderstanding.js';
 import { getLocalContext } from '../db/pg/database.js';
+import { formatLocalDate, istMidnightUtcMs } from './reportTimezone.js';
 
 export const UNASSIGNED_KEY = 'unassigned';
 export const CARD_STATUSES = new Set(['open', 'in_progress', 'paused', 'done']);
@@ -605,7 +606,7 @@ export async function getCardDetails(db, cardId, { nowMs = Date.now(), from = nu
 }
 
 export async function getUnassignedDetails(db, { nowMs = Date.now(), from = null, to = null } = {}) {
-  const fromMs = from ? Date.parse(from) : Date.parse(new Date(nowMs).toISOString().slice(0, 10) + 'T00:00:00.000Z');
+  const fromMs = from ? Date.parse(from) : istMidnightUtcMs(formatLocalDate(nowMs));
   const toMs = to ? Date.parse(to) : nowMs;
   const covered = await allCardTimerWindows(db, nowMs, fromMs, toMs);
   const gaps = invertWindows(covered, fromMs, toMs);

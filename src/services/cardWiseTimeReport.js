@@ -14,8 +14,10 @@ import {
   intervalOverlapSeconds,
 } from './pacaStatusHistory.js';
 import {
-  parseLocalDate,
+  REPORT_TIMEZONE,
   formatLocalDate,
+  addLocalDays,
+  istMidnightUtcMs,
   localDayBounds,
   measuredActiveIntervals,
   loadAttributionWindows,
@@ -55,15 +57,15 @@ function emptyPhases() {
 }
 
 function listLocalDaysInclusive(fromLocal, toLocal) {
-  const start = parseLocalDate(fromLocal);
-  const end = parseLocalDate(toLocal);
-  if (end.getTime() < start.getTime()) throw new Error('end_before_start');
+  const fromMs = istMidnightUtcMs(fromLocal);
+  const toMs = istMidnightUtcMs(toLocal);
+  if (toMs < fromMs) throw new Error('end_before_start');
   const days = [];
-  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-  const endMs = end.getTime();
-  while (cursor.getTime() <= endMs) {
-    days.push(formatLocalDate(cursor));
-    cursor.setDate(cursor.getDate() + 1);
+  let cursor = String(fromLocal).trim();
+  const endDay = String(toLocal).trim();
+  while (istMidnightUtcMs(cursor) <= istMidnightUtcMs(endDay)) {
+    days.push(cursor);
+    cursor = addLocalDays(cursor, 1);
     if (days.length > CARD_WISE_MAX_DAYS) throw new Error('range_too_long');
   }
   if (!days.length) throw new Error('invalid_range_dates');
@@ -72,10 +74,8 @@ function listLocalDaysInclusive(fromLocal, toLocal) {
 
 function rangeBounds(fromLocal, toLocal) {
   const days = listLocalDaysInclusive(fromLocal, toLocal);
-  const start = parseLocalDate(days[0]);
-  const end = parseLocalDate(days[days.length - 1]);
-  const fromMs = start.getTime();
-  const toMs = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1).getTime();
+  const fromMs = istMidnightUtcMs(days[0]);
+  const toMs = istMidnightUtcMs(addLocalDays(days[days.length - 1], 1));
   return {
     fromLocal: days[0],
     toLocal: days[days.length - 1],
@@ -85,34 +85,51 @@ function rangeBounds(fromLocal, toLocal) {
     toMs,
     fromIso: new Date(fromMs).toISOString(),
     toIso: new Date(toMs).toISOString(),
+    timeZone: REPORT_TIMEZONE,
   };
 }
 
 /**
- * Resolve local date bounds for presets / custom / all-history.
+ * Resolve Asia/Kolkata date bounds for day / presets / custom / all-history.
+ *
+ * Precedence:
+ * 1. fromLocal + toLocal → custom range
+ * 2. day (YYYY-MM-DD) → that single IST day
+ * 3. preset today | yesterday | 7d | all
+ * 4. default today
+ *
+ * Invalid day/from/to formats throw (do not silently fall back to today).
  */
 export async function resolveCardWiseRange(db, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
-  const today = formatLocalDate(new Date(nowMs));
+  const today = formatLocalDate(nowMs);
   const preset = String(options.preset || options.range || '').toLowerCase();
 
   if (options.fromLocal && options.toLocal) {
     return { ...rangeBounds(options.fromLocal, options.toLocal), preset: 'custom', nowMs };
+  }
+  if (options.fromLocal || options.toLocal) {
+    throw new Error('invalid_range_dates');
+  }
+
+  if (options.day != null && options.day !== '') {
+    const day = String(options.day).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('invalid_range_dates');
+    // Validate civil date via istMidnightUtcMs
+    istMidnightUtcMs(day);
+    return { ...rangeBounds(day, day), preset: 'day', nowMs, day };
   }
 
   if (preset === 'today') {
     return { ...rangeBounds(today, today), preset: 'today', nowMs };
   }
   if (preset === 'yesterday') {
-    const y = parseLocalDate(today);
-    y.setDate(y.getDate() - 1);
-    const day = formatLocalDate(y);
+    const day = addLocalDays(today, -1);
     return { ...rangeBounds(day, day), preset: 'yesterday', nowMs };
   }
   if (preset === '7d' || preset === 'last7' || preset === 'last_7_days') {
-    const end = parseLocalDate(today);
-    const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
-    return { ...rangeBounds(formatLocalDate(start), today), preset: '7d', nowMs };
+    const start = addLocalDays(today, -6);
+    return { ...rangeBounds(start, today), preset: '7d', nowMs };
   }
   if (preset === 'all' || preset === 'all_history') {
     let minIso = null;
@@ -133,12 +150,16 @@ export async function resolveCardWiseRange(db, options = {}) {
     if (!minIso) {
       return { ...rangeBounds(today, today), preset: 'all', nowMs, emptyHistory: true };
     }
-    const fromLocal = formatLocalDate(new Date(minIso));
+    const fromLocal = formatLocalDate(Date.parse(minIso));
     return { ...rangeBounds(fromLocal, today), preset: 'all', nowMs };
   }
 
-  // Default: today
-  return { ...rangeBounds(today, today), preset: preset || 'today', nowMs };
+  if (preset && preset !== 'today') {
+    // Unknown preset — do not silently return today
+    throw new Error('invalid_range_dates');
+  }
+
+  return { ...rangeBounds(today, today), preset: 'today', nowMs };
 }
 
 function sumPhases(phases) {

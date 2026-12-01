@@ -3,10 +3,21 @@
  * Duplicate primary keys are ignored (restart-safe).
  */
 
-import { buildAnalytics, activityCeilingMs } from './analytics.js';
+import {
+  buildAnalytics,
+  activityCeilingMs,
+  IDLE_CONTRIBUTION_MAX_MS,
+  clampIdleEndMs,
+  idleWindowsFromRows,
+  unionIntervalSeconds,
+} from './analytics.js';
+import { formatLocalDate, localDayBounds } from './reportTimezone.js';
+import { appendExtensionHeartbeatLog } from './extensionHeartbeatLog.js';
 import { redactSensitiveQuery } from '../../../extension/lib/privacy.js';
 import { isPrPilotDomain } from './prPilot.js';
 import { columnExists, getLocalContext } from '../db/pg/database.js';
+import { loadSettings } from './settings.js';
+import { ingestChatgptLive } from './chatgptLive.js';
 
 function asIso(value) {
   if (!value) return new Date().toISOString();
@@ -117,6 +128,12 @@ export async function insertEvent(db, raw, source = 'unknown', opts = {}) {
       // Heartbeats confirm reachability only — do not invent "recent activity".
       if (type === 'extensionHeartbeat') {
         await requireDeviceActivity().recordCheckInOnly(db, deviceId, timestamp);
+        appendExtensionHeartbeatLog({
+          ok: true,
+          status: 200,
+          at: timestamp,
+          deviceId,
+        });
       } else {
         await requireDeviceActivity().recordDeviceActivity(db, deviceId, source, timestamp);
       }
@@ -143,16 +160,24 @@ function requireDeviceActivity() {
     },
     async recordDeviceActivity(db, deviceId, source, timestamp) {
       const ts = timestamp;
-      const fields = ['last_check_in_at = ?', 'updated_at = ?'];
-      const params = [ts, ts];
-      if (source === 'mac-agent') {
+      const prev = (await db.prepare(`
+        SELECT last_check_in_at, last_mac_event_at, last_chrome_event_at FROM devices WHERE id = ?
+      `).get(deviceId)) || {};
+      const fields = ['updated_at = ?'];
+      const params = [ts];
+      if (isNewerOrEqualIso(ts, prev.last_check_in_at)) {
+        fields.push('last_check_in_at = ?');
+        params.push(ts);
+      }
+      if (source === 'mac-agent' && isNewerOrEqualIso(ts, prev.last_mac_event_at)) {
         fields.push('last_mac_event_at = ?');
         params.push(ts);
       }
-      if (source === 'chrome-extension') {
+      if (source === 'chrome-extension' && isNewerOrEqualIso(ts, prev.last_chrome_event_at)) {
         fields.push('last_chrome_event_at = ?');
         params.push(ts);
       }
+      if (fields.length === 1) return; // only updated_at — nothing advanced
       params.push(deviceId);
       await db.prepare(`UPDATE devices SET ${fields.join(', ')} WHERE id = ?`).run(...params);
     },
@@ -196,7 +221,7 @@ async function indexEventForSearch(db, { id, type, timestamp, source, app, metad
     const body = [type, app?.name, app?.bundleIdentifier, metadata.domain, metadata.url, metadata.semantic, metadata.reason]
       .filter(Boolean)
       .join(' ');
-    const day = String(timestamp).slice(0, 10);
+    const day = formatLocalDate(timestamp);
     const titleVal = title || type;
     await db.prepare(`
       INSERT INTO activity_search (doc_id, doc_type, employee_id, device_id, title, body, source, day, search_vector)
@@ -231,6 +256,10 @@ async function projectEvent(db, event) {
     case 'idleEnded':
       await closeIdle(db, event);
       break;
+    case 'wake':
+      // Valid recovery: close the appropriate open idle so it cannot subtract future focus.
+      await closeIdle(db, event);
+      break;
     case 'gapDetected':
       await insertGap(db, event);
       break;
@@ -246,6 +275,10 @@ async function projectEvent(db, event) {
     case 'contextUpdated':
       await applyAppContext(db, event);
       break;
+    case 'chatgptLiveMessage':
+      // Bridge from chrome-extension pageOperation → ai_messages (not focus time).
+      await projectChatgptLiveMessage(db, event);
+      break;
     case 'click':
     case 'search':
       await bumpTabEngagement(db, event, event.type === 'search' ? 2 : 1);
@@ -256,7 +289,34 @@ async function projectEvent(db, event) {
     default:
       break;
   }
-  await refreshDailySummary(db, event.timestamp.slice(0, 10), { deviceId: event.deviceId ?? null });
+  await refreshDailySummary(db, formatLocalDate(event.timestamp), { deviceId: event.deviceId ?? null });
+}
+
+async function projectChatgptLiveMessage(db, event) {
+  const meta = event.metadata || {};
+  let messages = [];
+  if (typeof meta.messagesJson === 'string' && meta.messagesJson) {
+    try {
+      const parsed = JSON.parse(meta.messagesJson);
+      if (Array.isArray(parsed)) messages = parsed;
+    } catch {
+      messages = [];
+    }
+  }
+  if (!messages.length && (meta.content || meta.text)) {
+    messages = [{
+      role: meta.role || 'unknown',
+      content: meta.content || meta.text,
+      externalMessageId: meta.externalMessageId || meta.messageId || null,
+    }];
+  }
+  if (!messages.length) return;
+  await ingestChatgptLive(db, loadSettings(), {
+    conversationId: meta.conversationId || meta.externalConversationId || null,
+    title: meta.chatTitle || meta.title || null,
+    urlPath: meta.urlPath || null,
+    messages,
+  });
 }
 
 async function applyAppContext(db, event) {
@@ -325,6 +385,33 @@ async function upsertOpenAppSession(db, event) {
   const hint = event.metadata?.projectHint || event.metadata?.project_hint || null;
   const hasCtx = await columnExists(db, 'app_sessions', 'window_title');
   const hasDevice = await columnExists(db, 'app_sessions', 'device_id');
+
+  // Repair local/PG desync: a prior out-of-order sessionEnded may have inserted a
+  // zero-duration closed row for this same session id. Re-open only that spurious case.
+  const existing = await db.prepare(
+    'SELECT id, started_at, ended_at, duration_seconds FROM app_sessions WHERE id = ?'
+  ).get(event.sessionId);
+  if (existing?.ended_at) {
+    const dur = Number(existing.duration_seconds);
+    const zeroDur = !Number.isFinite(dur) || dur <= 0;
+    const sameInstant = String(existing.ended_at) === String(existing.started_at);
+    if (zeroDur || sameInstant) {
+      await db.prepare(`
+        UPDATE app_sessions
+        SET ended_at = NULL,
+            duration_seconds = NULL,
+            end_reason = NULL,
+            was_idle = 0,
+            window_title = COALESCE(?, window_title),
+            project_hint = COALESCE(?, project_hint),
+            device_id = COALESCE(?, device_id)
+        WHERE id = ?
+      `).run(title, hint, event.deviceId ?? null, event.sessionId);
+      return;
+    }
+    // Legitimately closed — do not reopen (avoids double-counting).
+    return;
+  }
 
   if (hasDevice && hasCtx) {
     await db.prepare(`
@@ -433,11 +520,35 @@ async function closeAppSession(db, event) {
 
 async function openIdle(db, event) {
   const id = event.id;
+  const ts = event.timestamp;
+  // Only one open idle should be active. Close older open orphans at this idle's
+  // start (real transition) so they cannot extend and wipe later measured time.
+  // Cap orphan close span (Step 12): never write multi-week closed idles.
+  const openOthers = await db.prepare(`
+    SELECT id, started_at FROM idle_periods
+    WHERE ended_at IS NULL AND id != ?
+    ORDER BY started_at ASC
+  `).all(id);
+  const endMs = Date.parse(ts);
+  for (const row of openOthers) {
+    const startMs = Date.parse(row.started_at);
+    // Orphan evidence: still-open idle while a new idleStarted arrives AND span would
+    // exceed the safety cap (ancient open). Short overlaps close at the real transition.
+    let endedAt = ts;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && (endMs - startMs) > IDLE_CONTRIBUTION_MAX_MS) {
+      endedAt = new Date(clampIdleEndMs(startMs, endMs, IDLE_CONTRIBUTION_MAX_MS)).toISOString();
+    }
+    const duration = secondsBetween(row.started_at, endedAt);
+    await db.prepare(`
+      UPDATE idle_periods SET ended_at = ?, duration_seconds = ? WHERE id = ? AND ended_at IS NULL
+    `).run(endedAt, duration, row.id);
+  }
+
   await db.prepare(`
     INSERT INTO idle_periods (id, started_at, interrupted_session_id)
     VALUES (?, ?, ?)
     ON CONFLICT DO NOTHING
-  `).run(id, event.timestamp, event.sessionId ?? null);
+  `).run(id, ts, event.sessionId ?? null);
 
   if (event.sessionId) {
     await db.prepare('UPDATE app_sessions SET was_idle = 1 WHERE id = ?').run(event.sessionId);
@@ -474,6 +585,9 @@ async function closeIdle(db, event) {
     `).get(ts);
   }
   if (!open) return;
+  // Store genuine idleEnded/wake end accurately (Step 16). Do not truncate a real
+  // multi-hour HID idle to 30 minutes. Ancient orphan opens are closed on the
+  // openIdle supersede path with a capped end instead.
   const duration = event.durationSeconds ?? secondsBetween(open.started_at, ts);
   await db.prepare(`
     UPDATE idle_periods SET ended_at = ?, duration_seconds = ? WHERE id = ?
@@ -564,6 +678,17 @@ async function closeTabSession(db, event) {
   `).run(event.timestamp, duration, event.metadata?.reason ?? event.type, id);
 }
 
+/** True when next ISO watermark should replace prev (missing prev always advances). */
+function isNewerOrEqualIso(next, prev) {
+  if (!next) return false;
+  if (!prev) return true;
+  const n = Date.parse(next);
+  const p = Date.parse(prev);
+  if (!Number.isFinite(n)) return false;
+  if (!Number.isFinite(p)) return true;
+  return n >= p;
+}
+
 async function touchStatus(db, { timestamp, type, app, raw, source, deviceId = null }) {
   const statusMap = {
     trackerStarted: 'running',
@@ -600,6 +725,21 @@ async function touchStatus(db, { timestamp, type, app, raw, source, deviceId = n
 
   const statusDeviceId = resolveDeviceId(deviceId);
   if (!statusDeviceId) return;
+
+  // Outbox may deliver older chrome events after newer heartbeats; never regress watermarks.
+  const prev = (await db.prepare(`
+    SELECT last_event_at, last_mac_event_at, last_chrome_event_at, extension_last_seen_at
+    FROM tracker_status WHERE device_id = ?
+  `).get(statusDeviceId)) || {};
+  for (const key of ['last_event_at', 'last_mac_event_at', 'last_chrome_event_at', 'extension_last_seen_at']) {
+    if (key in patch && !isNewerOrEqualIso(patch[key], prev[key])) {
+      delete patch[key];
+    }
+  }
+  // Regressing outbox rows must not rewrite extension_connected either.
+  if (!('extension_last_seen_at' in patch)) {
+    delete patch.extension_connected;
+  }
 
   // Only update columns that exist (pre-migration safety)
   const colRows = await db.prepare(`
@@ -657,10 +797,10 @@ export async function getTrackingHealth(db, { now = Date.now(), deviceId = null 
 }
 
 export async function refreshDailySummary(db, day, { now = Date.now(), deviceId = null } = {}) {
-  // Include open sessions by clipping to now (or end of UTC day), same idea as analytics.
-  // Using only duration_seconds left open rows at 0 and made Reports/Weekly look random/too small.
-  const dayStart = Date.parse(`${day}T00:00:00.000Z`);
-  const dayEnd = Date.parse(`${day}T23:59:59.999Z`);
+  // Include open sessions by clipping to now (or end of IST day). Civil day = Asia/Kolkata.
+  const bounds = localDayBounds(day);
+  const dayStart = bounds.fromMs;
+  const dayEnd = bounds.toMs; // exclusive next IST midnight
   const clipEndMs = Math.min(now, dayEnd);
 
   const dayStartIso = new Date(dayStart).toISOString();
@@ -702,32 +842,33 @@ export async function refreshDailySummary(db, day, { now = Date.now(), deviceId 
     chromeActivityCeilingMs: activityCeilingMs(status.last_chrome_event_at, clipEndMs),
   });
 
-  const idleRow = await db.prepare(`
-    SELECT COALESCE(SUM(duration_seconds), 0) AS seconds FROM idle_periods
-    WHERE substr(started_at, 1, 10) = ?
-  `).get(day);
-  const idle = Number(idleRow?.seconds) || 0;
+  // Clip idle contribution to the IST day (never sum raw multi-week duration_seconds).
+  const idle = unionIntervalSeconds(idleWindowsFromRows(idlePeriods, clipEndMs, {
+    fromMs: dayStart,
+    toMs: dayEnd,
+  }));
 
   const gapsRow = await db.prepare(`
     SELECT COALESCE(SUM(duration_seconds), 0) AS seconds FROM tracking_gaps
-    WHERE substr(started_at, 1, 10) = ?
-  `).get(day);
+    WHERE started_at >= ? AND started_at < ?
+  `).get(dayStartIso, dayEndIso);
   const gaps = Number(gapsRow?.seconds) || 0;
 
   const opsRow = await db.prepare(`
     SELECT COUNT(*) AS c FROM events
-    WHERE substr(timestamp, 1, 10) = ?
+    WHERE timestamp >= ? AND timestamp < ?
       AND (
         type LIKE 'operation%'
         OR type IN ('click','search','formSubmit','navigation','download','upload')
       )
-  `).get(day);
+  `).get(dayStartIso, dayEndIso);
   const ops = Number(opsRow?.c) || 0;
 
   const errorsRow = await db.prepare(`
     SELECT COUNT(*) AS c FROM events
-    WHERE substr(timestamp, 1, 10) = ? AND (type = 'error' OR outcome = 'failure')
-  `).get(day);
+    WHERE timestamp >= ? AND timestamp < ?
+      AND (type = 'error' OR outcome = 'failure')
+  `).get(dayStartIso, dayEndIso);
   const errors = Number(errorsRow?.c) || 0;
 
   const appBreakdown = {};

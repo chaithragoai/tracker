@@ -78,9 +78,18 @@ if postToServer {
         initial: creds,
         baseURL: serverURL
     )
+    // Align host disk with authoritative /api/local/device-config before posting.
+    // Disk may hold a legacy device id that still authenticates (no 401) and would
+    // otherwise never refresh — splitting focus history across two device_ids.
+    let sem = DispatchSemaphore(value: 0)
+    Task {
+        _ = await store.reconcileWithAuthoritativeLocalConfig()
+        sem.signal()
+    }
+    _ = sem.wait(timeout: .now() + 8)
     sinks.append(HTTPEventSink(store: store))
     checkInClient = DeviceCheckInClient(store: store)
-    fputs("HTTP sink: device \(creds.device_id) → \(serverURL.absoluteString)\n", stderr)
+    fputs("HTTP sink: device \(store.currentDeviceId) → \(store.endpointBase.absoluteString)\n", stderr)
 }
 let sink = MultiplexSink(sinks)
 let agent = AgentController(sink: sink, stateURL: stateURL)

@@ -18,6 +18,7 @@ import {
   subtractIntervals,
   unionIntervalSeconds,
 } from './analytics.js';
+import { getLocalContext } from '../db/pg/database.js';
 import { classifyWorkKind, queryAiEvidenceForWindow } from './workUnderstanding.js';
 import {
   ALLOCATOR_CATEGORY_KEYS,
@@ -40,52 +41,47 @@ import {
   resolveSliceCardAttribution,
 } from './cardEvidenceAttribution.js';
 import { getAttributionState } from './pacaAttribution.js';
+import {
+  REPORT_TIMEZONE,
+  parseLocalDate,
+  formatLocalDate,
+  mondayOfLocalWeek,
+  addLocalDays,
+  localDayBounds,
+  istMidnightUtcMs,
+  isValidLocalDate,
+} from './reportTimezone.js';
+
+export {
+  REPORT_TIMEZONE,
+  parseLocalDate,
+  formatLocalDate,
+  mondayOfLocalWeek,
+  addLocalDays,
+  localDayBounds,
+  istMidnightUtcMs,
+  isValidLocalDate,
+};
 
 function emptyCategories() {
   return Object.fromEntries(ALLOCATOR_CATEGORY_KEYS.map((k) => [k, 0]));
 }
 
-/** Parse YYYY-MM-DD as a local calendar date (not UTC midnight). */
-export function parseLocalDate(dayStr) {
-  const m = String(dayStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) throw new Error('invalid_local_date');
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
-
-export function formatLocalDate(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/** Monday (local) of the week containing the given local day. */
-export function mondayOfLocalWeek(dayStrOrDate) {
-  const d = typeof dayStrOrDate === 'string'
-    ? parseLocalDate(dayStrOrDate)
-    : new Date(dayStrOrDate.getFullYear(), dayStrOrDate.getMonth(), dayStrOrDate.getDate());
-  const dow = d.getDay(); // 0=Sun … 6=Sat
-  const delta = dow === 0 ? -6 : 1 - dow;
-  d.setDate(d.getDate() + delta);
-  return formatLocalDate(d);
-}
-
 /**
- * Monday–Sunday local week with safe UTC ms bounds.
- * fromMs inclusive, toMs exclusive (next Monday local 00:00).
+ * Monday–Sunday Asia/Kolkata week with UTC ms bounds.
+ * fromMs inclusive, toMs exclusive (next Monday 00:00 IST).
  */
 export function weekBoundsLocal(weekStartOrDay, { nowMs = Date.now() } = {}) {
-  const weekStartLocal = mondayOfLocalWeek(weekStartOrDay || formatLocalDate(new Date(nowMs)));
-  const start = parseLocalDate(weekStartLocal);
+  const weekStartLocal = mondayOfLocalWeek(weekStartOrDay || formatLocalDate(nowMs));
   const days = [];
   for (let i = 0; i < 7; i += 1) {
-    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-    days.push(formatLocalDate(d));
+    days.push(addLocalDays(weekStartLocal, i));
   }
-  const fromMs = start.getTime();
-  const toMs = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7).getTime();
+  const fromMs = istMidnightUtcMs(weekStartLocal);
+  const toMs = istMidnightUtcMs(addLocalDays(weekStartLocal, 7));
   return {
     mode: 'weekly',
+    timeZone: REPORT_TIMEZONE,
     weekStartLocal,
     weekEndLocal: days[6],
     days,
@@ -100,7 +96,7 @@ export function weekBoundsLocal(weekStartOrDay, { nowMs = Date.now() } = {}) {
 export const CUSTOM_RANGE_MAX_DAYS = 62;
 
 /**
- * Inclusive local From–To date range (same ms convention as weekBoundsLocal).
+ * Inclusive Asia/Kolkata From–To date range (same ms convention as weekBoundsLocal).
  * Does not snap to calendar weeks.
  */
 export function customRangeBoundsLocal(fromLocal, toLocal, { nowMs = Date.now() } = {}) {
@@ -109,28 +105,27 @@ export function customRangeBoundsLocal(fromLocal, toLocal, { nowMs = Date.now() 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fromStr) || !/^\d{4}-\d{2}-\d{2}$/.test(toStr)) {
     throw new Error('invalid_custom_range_dates');
   }
-  const start = parseLocalDate(fromStr);
-  const end = parseLocalDate(toStr);
-  if (end.getTime() < start.getTime()) {
+  const fromMs0 = istMidnightUtcMs(fromStr);
+  const toStartMs = istMidnightUtcMs(toStr);
+  if (toStartMs < fromMs0) {
     throw new Error('end_before_start');
   }
   const days = [];
-  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-  const endMs = end.getTime();
-  while (cursor.getTime() <= endMs) {
-    days.push(formatLocalDate(cursor));
-    cursor.setDate(cursor.getDate() + 1);
+  let cursor = fromStr;
+  while (istMidnightUtcMs(cursor) <= toStartMs) {
+    days.push(cursor);
+    cursor = addLocalDays(cursor, 1);
     if (days.length > CUSTOM_RANGE_MAX_DAYS) {
       throw new Error('custom_range_too_long');
     }
   }
   if (!days.length) throw new Error('invalid_custom_range_dates');
-  const fromMs = start.getTime();
-  const toMs = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1).getTime();
-  // Cap open end to now for live clips (same as week path via measuredActiveIntervals)
+  const fromMs = fromMs0;
+  const toMs = istMidnightUtcMs(addLocalDays(toStr, 1));
   void nowMs;
   return {
     mode: 'custom',
+    timeZone: REPORT_TIMEZONE,
     weekStartLocal: days[0],
     weekEndLocal: days[days.length - 1],
     days,
@@ -139,13 +134,6 @@ export function customRangeBoundsLocal(fromLocal, toLocal, { nowMs = Date.now() 
     fromIso: new Date(fromMs).toISOString(),
     toIso: new Date(toMs).toISOString(),
   };
-}
-
-export function localDayBounds(dayStr) {
-  const start = parseLocalDate(dayStr);
-  const fromMs = start.getTime();
-  const toMs = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime();
-  return { localDate: dayStr, fromMs, toMs };
 }
 
 export function mapPhaseToCategory(phase) {
@@ -178,7 +166,27 @@ export async function measuredActiveIntervals(db, fromMs, toMs, nowMs) {
     ORDER BY started_at ASC
     LIMIT 8000
   `).all(toIso, fromIso);
-  const idle = idleWindowsFromRows(idleRows, nowMs);
+  let macLastEventAtMs = null;
+  let checkInLastAtMs = null;
+  try {
+    const { deviceId } = getLocalContext();
+    const status = await db.prepare(
+      'SELECT last_mac_event_at FROM tracker_status WHERE device_id = ?',
+    ).get(deviceId);
+    const t = status?.last_mac_event_at ? Date.parse(status.last_mac_event_at) : NaN;
+    if (Number.isFinite(t)) macLastEventAtMs = t;
+    const device = await db.prepare(
+      'SELECT last_check_in_at FROM devices WHERE id = ?',
+    ).get(deviceId);
+    const cin = device?.last_check_in_at ? Date.parse(device.last_check_in_at) : NaN;
+    if (Number.isFinite(cin)) checkInLastAtMs = cin;
+  } catch {
+    macLastEventAtMs = null;
+    checkInLastAtMs = null;
+  }
+  const idle = idleWindowsFromRows(idleRows, nowMs, {
+    fromMs, toMs, macLastEventAtMs, checkInLastAtMs,
+  });
 
   const raw = [];
   for (const session of apps) {
@@ -607,7 +615,10 @@ export async function buildWeeklyTimeReport(db, options = {}) {
     const dayStatusChangeR = Math.round(dayStatusChangeUncertain);
     days.push({
       localDate,
-      weekday: parseLocalDate(localDate).toLocaleDateString('en-US', { weekday: 'long' }),
+      weekday: new Intl.DateTimeFormat('en-US', {
+        timeZone: REPORT_TIMEZONE,
+        weekday: 'long',
+      }).format(new Date(istMidnightUtcMs(localDate) + 12 * 60 * 60 * 1000)),
       measuredActiveSeconds: dayMeasured,
       eligibleSeconds: dayEligibleR,
       ambiguousSeconds: dayAmbiguousR,

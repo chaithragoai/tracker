@@ -17,6 +17,7 @@
 
 import { getLocalContext } from '../db/pg/database.js';
 import { isPrPilotDomain, websiteDisplayName } from './prPilot.js';
+import { formatLocalDate, istMidnightUtcMs, localDayBounds } from './reportTimezone.js';
 
 const DEV_BUNDLES = [
   'com.todesktop', // Cursor
@@ -92,9 +93,37 @@ export const SYSTEM_EXCLUDED_APP_NAMES = [
   'screen saver',
 ];
 
+/**
+ * Parse analytics from/to.
+ * - Full ISO / epoch-parseable instants stay as UTC instants.
+ * - Bare YYYY-MM-DD means Asia/Kolkata civil day start (from) or next-midnight exclusive end (to).
+ *   Date-only "to" is inclusive of that IST day (window ends at next 00:00 IST).
+ */
 export function parseRange({ from, to, now = Date.now() } = {}) {
-  const end = to ? Date.parse(to) : now;
-  const start = from ? Date.parse(from) : end - 24 * 60 * 60 * 1000;
+  const YMD = /^\d{4}-\d{2}-\d{2}$/;
+  let start;
+  let end;
+  try {
+    if (from && YMD.test(String(from))) {
+      start = localDayBounds(from).fromMs;
+    } else if (from) {
+      start = Date.parse(from);
+    } else {
+      start = NaN;
+    }
+    if (to && YMD.test(String(to))) {
+      // Inclusive civil end date → exclusive next IST midnight.
+      end = localDayBounds(to).toMs;
+    } else if (to) {
+      end = Date.parse(to);
+    } else {
+      end = now;
+    }
+    if (!from) start = end - 24 * 60 * 60 * 1000;
+  } catch (err) {
+    if (String(err.message) === 'invalid_local_date') throw new Error('invalid_range');
+    throw err;
+  }
   if (Number.isNaN(start) || Number.isNaN(end) || end < start) {
     throw new Error('invalid_range');
   }
@@ -143,22 +172,77 @@ export function shouldCountAppSession(session, { excludedBundles = [], excludedN
 }
 
 /**
- * Max age for an open (no ended_at) idle to still count as "idle until now".
- * Older open rows are stale orphans without idleEnded — omitted from subtraction
- * so they cannot wipe all later app-focus time. Does not write/invent DB ends.
+ * Safety cap for *historical orphan* idle contribution only (Step 12/16/18).
+ * Not applied to genuine in-range or genuine overnight idle.
  */
-export const OPEN_IDLE_EXTEND_MAX_MS = 12 * 60 * 60 * 1000;
+export const OPEN_IDLE_EXTEND_MAX_MS = 30 * 60 * 1000;
+export const IDLE_CONTRIBUTION_MAX_MS = OPEN_IDLE_EXTEND_MAX_MS;
 
 /**
- * Build merged idle windows from idle_periods rows.
- * Closed rows use started_at→ended_at.
- * Open rows: only the chronologically latest open idle may extend to nowMs, and
- * only if it started within OPEN_IDLE_EXTEND_MAX_MS of now. Older open orphans
- * are ignored for measurement (no invented end timestamps).
+ * Minimum closed/open wall span before a pre-range idle is treated as a historical
+ * orphan (Step 18). Overnight (1–8h) stays genuine; multi-day mega rows stay orphans.
+ * Uncertain shorter pre-range spans are NOT classified as orphans.
+ */
+export const HISTORICAL_ORPHAN_MIN_WALL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Clamp an idle end so the span from started_at never exceeds maxMs.
+ * Used for historical-orphan measurement and orphan-supersede writes only.
+ */
+export function clampIdleEndMs(startMs, endMs, maxMs = IDLE_CONTRIBUTION_MAX_MS) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return endMs;
+  const cap = startMs + maxMs;
+  return endMs > cap ? cap : endMs;
+}
+
+/**
+ * Historical orphan idle — evidence-based (Step 16/18).
+ * In-range starts are never orphans.
+ * Pre-range closed: orphan only when wall span exceeds HISTORICAL_ORPHAN_MIN_WALL_MS
+ * (not merely >30m — overnight must remain genuine).
+ * Pre-range open: orphan when age before the range (or to now) exceeds that wall.
+ */
+export function isHistoricalOrphanIdle(row, {
+  fromMs = null,
+  nowMs = null,
+  orphanMinWallMs = HISTORICAL_ORPHAN_MIN_WALL_MS,
+} = {}) {
+  const a0 = Date.parse(row?.started_at);
+  if (!Number.isFinite(a0) || !Number.isFinite(fromMs)) return false;
+  if (a0 >= fromMs) return false;
+  if (!row.ended_at) {
+    const ageToRange = fromMs - a0;
+    if (ageToRange > orphanMinWallMs) return true;
+    if (Number.isFinite(nowMs) && (nowMs - a0) > orphanMinWallMs) return true;
+    return false;
+  }
+  const a1 = Date.parse(row.ended_at);
+  if (!Number.isFinite(a1) || a1 <= a0) return false;
+  return (a1 - a0) > orphanMinWallMs;
+}
+
+/**
+ * Build merged idle windows from idle_periods rows (Step 16/18).
+ * - Genuine closed (incl. overnight spanning fromMs): full started_at→ended_at, then clip.
+ * - Historical orphan (multi-day wall): contribution capped from started_at.
+ * - Latest open idle: extends to now while agent check-in is fresh; freezes at last
+ *   check-in (fallback: last Mac event) when stale; ancient open orphans are skipped.
+ * Optional fromMs/toMs clip to the reporting range.
  */
 export function idleWindowsFromRows(rows, nowMs, {
+  contributionMaxMs = IDLE_CONTRIBUTION_MAX_MS,
+  orphanMinWallMs = HISTORICAL_ORPHAN_MIN_WALL_MS,
+  fromMs = null,
+  toMs = null,
+  /** Prefer devices.last_check_in_at for open-idle liveness (Step 18). */
+  checkInLastAtMs = null,
+  /** Fallback freshness / freeze anchor when check-in is unavailable. */
+  macLastEventAtMs = null,
+  agentStaleMs = COLLECTOR_STALE_MS,
+  /** @deprecated Ignored for live open idles; kept for call-site compatibility. */
   openExtendMaxMs = OPEN_IDLE_EXTEND_MAX_MS,
 } = {}) {
+  void openExtendMaxMs;
   const list = rows || [];
   let latestOpenStart = null;
   for (const row of list) {
@@ -168,20 +252,44 @@ export function idleWindowsFromRows(rows, nowMs, {
     if (latestOpenStart == null || t > latestOpenStart) latestOpenStart = t;
   }
 
+  // Check-in proves agent reachability during HID idle; Mac activity alone goes stale.
+  const freshnessMs = Number.isFinite(checkInLastAtMs)
+    ? checkInLastAtMs
+    : (Number.isFinite(macLastEventAtMs) ? macLastEventAtMs : null);
+  const agentFresh = freshnessMs == null
+    || (nowMs - freshnessMs) <= agentStaleMs;
+
   const windows = [];
   for (const row of list) {
     const a0 = Date.parse(row.started_at);
     if (!Number.isFinite(a0)) continue;
     let a1;
     if (row.ended_at) {
-      a1 = Date.parse(row.ended_at);
+      const endMs = Date.parse(row.ended_at);
+      if (!Number.isFinite(endMs)) continue;
+      if (isHistoricalOrphanIdle(row, { fromMs, nowMs, orphanMinWallMs })) {
+        a1 = clampIdleEndMs(a0, endMs, contributionMaxMs);
+      } else {
+        a1 = endMs;
+      }
     } else {
-      // Skip older open orphans; only the latest open may extend to now.
       if (latestOpenStart == null || a0 !== latestOpenStart) continue;
-      if (nowMs - a0 > openExtendMaxMs) continue;
-      a1 = nowMs;
+      // Ancient open orphans must not extend across the reporting day.
+      if (isHistoricalOrphanIdle(row, { fromMs, nowMs, orphanMinWallMs })) continue;
+      if (agentFresh) {
+        a1 = nowMs;
+      } else if (Number.isFinite(freshnessMs) && freshnessMs > a0) {
+        a1 = freshnessMs;
+      } else {
+        continue;
+      }
     }
-    if (Number.isFinite(a1) && a1 > a0) windows.push([a0, a1]);
+    if (!Number.isFinite(a1) || !(a1 > a0)) continue;
+    let w0 = a0;
+    let w1 = a1;
+    if (Number.isFinite(fromMs)) w0 = Math.max(w0, fromMs);
+    if (Number.isFinite(toMs)) w1 = Math.min(w1, toMs);
+    if (w1 > w0) windows.push([w0, w1]);
   }
   return mergeIntervals(windows);
 }
@@ -272,6 +380,42 @@ export function subtractIntervals(source, covered) {
   return out.filter(([a, b]) => b > a);
 }
 
+/**
+ * Exclusive intersection of two interval sets (pairwise overlap, then merge).
+ * Used for active browsing = tab time ∩ Chrome foreground.
+ */
+export function intersectIntervals(a, b) {
+  const left = mergeIntervals(a);
+  const right = mergeIntervals(b);
+  if (!left.length || !right.length) return [];
+  const out = [];
+  for (const [a0, a1] of left) {
+    for (const [b0, b1] of right) {
+      const s = Math.max(a0, b0);
+      const e = Math.min(a1, b1);
+      if (e > s) out.push([s, e]);
+    }
+  }
+  return mergeIntervals(out);
+}
+
+/** True when the app session is a browser (Chrome/Safari/…); used for active browsing. */
+export function isBrowserForegroundSession(session) {
+  const bid = String(session?.bundle_identifier || '');
+  const name = String(session?.app_name || '').toLowerCase();
+  if (BROWSER_BUNDLES.some((p) => bid === p || bid.startsWith(`${p}.`) || bid.startsWith(p))) return true;
+  return /chrome|safari|firefox|edge|brave|arc/.test(name);
+}
+
+/**
+ * Active browsing seconds: exclusive(tab intervals ∩ browser-foreground intervals).
+ * Caller should pass idle-excluded browser focus intervals so idle is not counted.
+ * Does not invent time; empty inputs → 0.
+ */
+export function activeBrowsingSeconds(tabIntervals, browserFocusIntervals) {
+  return unionIntervalSeconds(intersectIntervals(tabIntervals || [], browserFocusIntervals || []));
+}
+
 export function categorizeApp(session) {
   const bid = session.bundle_identifier || '';
   const name = (session.app_name || '').toLowerCase();
@@ -323,7 +467,8 @@ export function addCategorySeconds(categories, label, seconds) {
 }
 
 /**
- * Split an already-clipped [startMs, endMs] interval into hour or day buckets (UTC labels).
+ * Split an already-clipped [startMs, endMs] interval into hour or day buckets.
+ * Day keys are Asia/Kolkata civil dates; hour keys remain UTC hour labels.
  */
 export function bucketInterval(interval, mode) {
   if (!Array.isArray(interval) || interval.length < 2) return [];
@@ -334,11 +479,10 @@ export function bucketInterval(interval, mode) {
   if (mode === 'day') {
     let cursor = a0;
     while (cursor < a1) {
-      const d = new Date(cursor);
-      const dayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      const key = formatLocalDate(cursor);
+      const dayStart = istMidnightUtcMs(key);
       const dayEnd = dayStart + 24 * 60 * 60 * 1000;
       const segEnd = Math.min(a1, dayEnd);
-      const key = new Date(dayStart).toISOString().slice(0, 10);
       out.push({ key, seconds: (segEnd - cursor) / 1000, interval: [cursor, segEnd] });
       cursor = segEnd;
     }
@@ -359,7 +503,7 @@ export function bucketInterval(interval, mode) {
 }
 
 /**
- * Split clipped session time into hour or day buckets (UTC labels).
+ * Split clipped session time into hour or day buckets (IST day keys / UTC hour keys).
  * Prefer subtracting idle first, then call bucketInterval on active pieces.
  */
 export function bucketSession(session, fromMs, toMs, nowMs, mode, ceilingMs = null) {
@@ -406,6 +550,8 @@ export function buildAnalytics({
   nowMs,
   macActivityCeilingMs = null,
   chromeActivityCeilingMs = null,
+  macLastEventAtMs = null,
+  checkInLastAtMs = null,
   excludedBundles = [],
   excludedNames = [],
 } = {}) {
@@ -426,7 +572,14 @@ export function buildAnalytics({
   let openTabSessions = 0;
   let excludedAppSessions = 0;
   const appOpts = { excludedBundles, excludedNames };
-  const idleWindows = idleWindowsFromRows(idlePeriods, nowMs);
+  const idleWindows = idleWindowsFromRows(idlePeriods, nowMs, {
+    fromMs,
+    toMs,
+    checkInLastAtMs: Number.isFinite(checkInLastAtMs) ? checkInLastAtMs : null,
+    macLastEventAtMs: Number.isFinite(macLastEventAtMs) ? macLastEventAtMs : null,
+  });
+  /** Idle-excluded foreground intervals for browser apps (Chrome, …). */
+  const browserFocusIntervals = [];
 
   for (const session of appSessions) {
     if (!shouldCountAppSession(session, appOpts)) {
@@ -443,6 +596,12 @@ export function buildAnalytics({
     const activePieces = idleWindows.length
       ? subtractIntervals([interval], idleWindows)
       : [interval];
+
+    if (isBrowserForegroundSession(session)) {
+      for (const piece of activePieces) {
+        if (piece[1] > piece[0]) browserFocusIntervals.push(piece);
+      }
+    }
 
     const key = session.bundle_identifier || session.app_name || session.id;
     const category = categorizeApp(session);
@@ -499,7 +658,14 @@ export function buildAnalytics({
   // Overview totals must be exclusive wall-clock time. Summing concurrent open/orphan
   // sessions (agent/extension restarts) massively inflates "random looking" hour totals.
   const exclusiveAppSeconds = unionIntervalSeconds(allAppIntervals);
+  // Raw / diagnostic tab wall-clock (may include background while Chrome not frontmost).
   const exclusiveBrowserSeconds = unionIntervalSeconds(tabIntervals);
+  const exclusiveBrowserFocusSeconds = unionIntervalSeconds(browserFocusIntervals);
+  // Active browsing: tabs ∩ idle-excluded browser foreground (no background inflation).
+  const exclusiveActiveBrowsingSeconds = activeBrowsingSeconds(
+    tabIntervals,
+    browserFocusIntervals,
+  );
 
   const apps = finalizeIntervalMap(appMap);
   const websites = finalizeIntervalMap(domainMap);
@@ -537,11 +703,13 @@ export function buildAnalytics({
       categoryRule:
         'Heuristic from app bundle/name (Development, Communication, Browsing, Other). Unknown apps stay Other.',
       browserTimeRule:
-        'totalBrowserSeconds is exclusive elapsed browsing (overlapping tab intervals merged). Open tabs freeze at last Chrome activity when the extension is stale. Attributed sum is diagnostic only.',
+        'totalBrowserTabSeconds (alias totalBrowserSeconds) is exclusive raw tab wall-clock (overlapping tabs merged). May include time while Chrome is not frontmost — diagnostic only. totalActiveBrowsingSeconds = exclusive(tab ∩ idle-excluded browser foreground). Do not add browser metrics to tracked app time or PACA measured time.',
       appTimeRule:
         'totalTrackedAppSeconds is exclusive elapsed foreground app time (overlaps merged), with detected idle_periods removed. Active time before/after idle in the same session is kept. loginwindow/screensaver excluded. Open apps freeze at last Mac activity when the agent is stale.',
       idleRule:
-        'Idle is subtracted from app intervals using idle_periods. Selection/idle wall clock is not added to app totals. Per-app ranks use exclusive union within each app; overall total uses exclusive union across all apps (so summing per-app seconds can exceed the overall total when apps overlap). Browser totals are separate and do not subtract Mac idle.',
+        'Idle is subtracted from app intervals and from browser-foreground intervals used for active browsing. Raw tab totals do not subtract idle by themselves. Per-app ranks use exclusive union within each app; overall app total uses exclusive union across all apps. App and browser metrics must not be added together.',
+      browserMetricsSeparate: true,
+      pacaUsesAppFocusOnly: true,
       openSessions: {
         apps: openAppSessions,
         tabs: openTabSessions,
@@ -554,8 +722,12 @@ export function buildAnalytics({
     summary: {
       totalTrackedAppSeconds: exclusiveAppSeconds,
       totalTrackedAppSecondsAttributed: attributedAppSeconds,
+      /** @deprecated Prefer totalBrowserTabSeconds; kept for dashboard compatibility. */
       totalBrowserSeconds: exclusiveBrowserSeconds,
+      totalBrowserTabSeconds: exclusiveBrowserSeconds,
       totalBrowserSecondsAttributed: attributedBrowserSeconds,
+      totalActiveBrowsingSeconds: exclusiveActiveBrowsingSeconds,
+      totalBrowserForegroundSeconds: exclusiveBrowserFocusSeconds,
       appCount: apps.items.length,
       websiteCount: websites.items.length,
       topApplication: apps.items[0] || null,
@@ -580,8 +752,12 @@ export function intervalForBucket(session, fromMs, toMs, nowMs, mode, key, ceili
   if (!(a1 > a0)) return null;
 
   if (mode === 'day') {
-    const dayStart = Date.parse(`${key}T00:00:00.000Z`);
-    if (Number.isNaN(dayStart)) return null;
+    let dayStart;
+    try {
+      dayStart = istMidnightUtcMs(key);
+    } catch {
+      return null;
+    }
     const dayEnd = dayStart + 24 * 60 * 60 * 1000;
     const s = Math.max(a0, dayStart);
     const e = Math.min(a1, dayEnd);
@@ -690,11 +866,17 @@ export async function getAnalytics(db, {
   const healInfo = heal ? await healStaleOpenSessions(db, { now }) : null;
   const range = parseRange({ from, to, now });
   let status = {};
+  let checkInLastAtMs = null;
   try {
     const { deviceId } = getLocalContext();
     status = await db.prepare(`
       SELECT last_mac_event_at, last_chrome_event_at FROM tracker_status WHERE device_id = ?
     `).get(deviceId) || {};
+    const device = await db.prepare(
+      'SELECT last_check_in_at FROM devices WHERE id = ?',
+    ).get(deviceId);
+    const cin = device?.last_check_in_at ? Date.parse(device.last_check_in_at) : NaN;
+    if (Number.isFinite(cin)) checkInLastAtMs = cin;
   } catch {
     status = {};
   }
@@ -703,6 +885,9 @@ export async function getAnalytics(db, {
   const appSessions = await queryOverlappingSessions(db, 'app_sessions', range.fromIso, range.toIso);
   const tabSessions = await queryOverlappingSessions(db, 'tab_sessions', range.fromIso, range.toIso);
   const idlePeriods = await queryOverlappingIdlePeriods(db, range.fromIso, range.toIso);
+  const macLastEventAtMs = status.last_mac_event_at
+    ? Date.parse(status.last_mac_event_at)
+    : null;
   const result = buildAnalytics({
     appSessions,
     tabSessions,
@@ -712,6 +897,8 @@ export async function getAnalytics(db, {
     nowMs: range.nowMs,
     macActivityCeilingMs,
     chromeActivityCeilingMs,
+    macLastEventAtMs: Number.isFinite(macLastEventAtMs) ? macLastEventAtMs : null,
+    checkInLastAtMs,
     excludedBundles,
     excludedNames,
   });

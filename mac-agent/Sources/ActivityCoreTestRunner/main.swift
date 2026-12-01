@@ -17,6 +17,8 @@ struct ActivityCoreTestRunner {
             ("totalActiveSeconds", testTotalActiveSeconds),
             ("eventEncoderProducesJSON", testEventEncoderProducesJSON),
             ("idleStartAndEnd", testIdleStartAndEnd),
+            ("wakeClosesOpenIdleWithoutInventingFocus", testWakeClosesOpenIdleWithoutInventingFocus),
+            ("appSwitchCreatesSessionBoundaries", testAppSwitchCreatesSessionBoundaries),
             ("deviceAuthHTTPRecognizesAuthFailures", testDeviceAuthHTTPRecognizesAuthFailures),
             ("localDeviceConfigParserAcceptsValidPayload", testLocalDeviceConfigParserAcceptsValidPayload),
             ("localDeviceConfigParserRejectsMissingSecret", testLocalDeviceConfigParserRejectsMissingSecret),
@@ -229,6 +231,35 @@ private func testIdleStartAndEnd() throws {
     let ended = h.manager.noteIdleEnded()
     try expectEq(ended.count, 1, "idle ended")
     try expectApprox(ended[0].durationSeconds ?? -1, 12, accuracy: 0.001, "idle duration")
+}
+
+private func testWakeClosesOpenIdleWithoutInventingFocus() throws {
+    let h = Harness()
+    h.manager.start()
+    let app = AppIdentity(name: "Cursor", bundleIdentifier: "com.todesktop.230313mzl4w4u92", processIdentifier: 42)
+    _ = h.manager.noteFrontmost(app)
+    _ = h.manager.noteIdleStarted()
+    h.advance(30)
+    let events = h.manager.noteWake(frontmost: app)
+    try expect(events.contains { $0.type == .idleEnded }, "wake emits idleEnded")
+    try expect(events.contains { $0.type == .wake }, "wake emits wake")
+    try expect(h.manager.idleStartedAt == nil, "idle cleared after wake")
+    // Same app still frontmost — no extra sessionStarted (boundary preserved)
+    try expect(!events.contains { $0.type == .sessionStarted }, "wake same-app does not duplicate session")
+}
+
+private func testAppSwitchCreatesSessionBoundaries() throws {
+    let h = Harness()
+    h.manager.start()
+    let cursor = AppIdentity(name: "Cursor", bundleIdentifier: "com.todesktop.230313mzl4w4u92", processIdentifier: 1)
+    let chrome = AppIdentity(name: "Google Chrome", bundleIdentifier: "com.google.Chrome", processIdentifier: 2)
+    _ = h.manager.noteFrontmost(cursor)
+    h.advance(5)
+    let switched = h.manager.noteFrontmost(chrome)
+    try expect(switched.contains { $0.type == .sessionEnded }, "prior session ended")
+    try expect(switched.contains { $0.type == .sessionStarted }, "new session started")
+    let ended = switched.first { $0.type == .sessionEnded }
+    try expectApprox(ended?.durationSeconds ?? -1, 5, accuracy: 0.001, "boundary duration")
 }
 
 private func testEventEncoderProducesJSON() throws {

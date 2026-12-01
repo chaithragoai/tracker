@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>DAM ChatGPT Live Harness — tracker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    .msg { border: 1px solid #ccc; padding: 0.75rem; margin: 0.5rem 0; border-radius: 8px; }
+    code { background: #f4f4f4; padding: 0.1rem 0.3rem; }
+  </style>
+</head>
+<body>
+  <h1>DAM ChatGPT Live Harness</h1>
+  <p>
+    Local DOM fixture for extension E2E. Mimics ChatGPT
+    <code>data-message-author-role</code> nodes. Open this page in Chrome with the
+    Mac Activity Tracker extension loaded (after Reload).
+  </p>
+  <p>Conversation path simulated as <code>/c/dam-harness-conversation</code> via script.</p>
+
+  <div data-message-author-role="user" data-message-id="harness-user-p1-3" class="msg">
+    <div class="markdown">DAM_PHASE3_STEP3_HARNESS_USER_PROBE_P1 please acknowledge</div>
+  </div>
+  <div data-message-author-role="assistant" data-message-id="harness-assistant-p1-3" class="msg">
+    <div class="markdown">DAM_PHASE3_STEP3_HARNESS_ASSISTANT_OK_P1 harness reply</div>
+  </div>
+
+  <script>
+    // Pretend we are on a ChatGPT conversation URL for the content script's URL parser.
+    // Content script reads location.pathname — cannot rewrite easily without history API:
+    history.replaceState({}, '', '/c/dam-harness-conversation');
+    document.title = 'DAM Harness Probe — ChatGPT';
+  </script>
+</body>
+</html>

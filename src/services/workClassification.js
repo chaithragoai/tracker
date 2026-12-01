@@ -101,8 +101,45 @@ export function textMatchesPhasePattern(text) {
 
 const EDIT_TOOL_RE = /\b(write|strreplace|apply_patch|edit|create_file|search_replace|tabwrite)\b/i;
 const READ_TOOL_RE = /\b(read|grep|glob|list|search|websearch|webfetch|fetch|read_file)\b/i;
-const TEST_CMD_RE = /\b(test|jest|pytest|playwright|mocha|vitest|cypress|npm\s+test|cargo\s+test|npx\s+.*test)\b/i;
+/** Bare “test” alone is too broad; require runners / npm scripts / test files. */
+const TEST_CMD_RE = /\b(jest|pytest|playwright|mocha|vitest|cypress|phpunit|go\s+test|cargo\s+test|npm\s+(run\s+)?test|yarn\s+test|pnpm\s+test|npx\s+.*\b(test|jest|vitest|playwright)\b|node\s+--test|dotnet\s+test|mvn\s+test|gradle\s+test)\b/i;
 const DEBUG_CMD_RE = /\b(debug|lldb|gdb|inspector|stack\s*trace)\b/i;
+
+/** Source code extensions (Markdown excluded — docs are separate). */
+export const SOURCE_FILE_RE = /\.(swift|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|h|m|mm|css|scss|html|vue|svelte|json|yml|yaml|toml|sql)\b/i;
+/** Documentation / report / PRD paths (basename or path fragment). */
+export const DOC_FILE_RE = /\.(md|rst|txt|adoc|markdown)\b/i;
+export const DOC_NAME_RE = /\b(readme|changelog|prd|design[_-\s]?doc|spec(?:ification)?|report|verification|runbook|contributing)\b/i;
+/** Test file path cues. */
+export const TEST_FILE_RE = /(\.(test|spec)\.|_test\.|\/__tests__\/|\/e2e\/|\/tests\/)/i;
+
+/**
+ * Infer path basename from tool fields (path_basename, or file_path inside summary JSON).
+ */
+export function extractToolPathBasename(ev = {}) {
+  const direct = String(ev.path_basename || '').trim();
+  if (direct) return direct.slice(0, 256);
+  const summary = String(ev.summary || '');
+  const mJson = summary.match(/"file_path"\s*:\s*"([^"]+)"/i)
+    || summary.match(/"path"\s*:\s*"([^"]+)"/i);
+  if (mJson?.[1]) {
+    const p = mJson[1].replace(/\\/g, '/');
+    const base = p.split('/').pop() || p;
+    return base.slice(0, 256);
+  }
+  const mLoose = summary.match(/\/([\w.-]+\.(?:md|js|ts|tsx|jsx|py|go|rs|swift|json|yml|yaml))\b/i);
+  if (mLoose?.[1]) return mLoose[1].slice(0, 256);
+  return '';
+}
+
+export function classifyPathKind(pathOrName = '') {
+  const p = String(pathOrName || '');
+  if (!p) return null;
+  if (TEST_FILE_RE.test(p)) return 'testing';
+  if (DOC_FILE_RE.test(p) || DOC_NAME_RE.test(p)) return 'documentation';
+  if (SOURCE_FILE_RE.test(p)) return 'development';
+  return null;
+}
 
 /** Tool / event types that are noise for phase scoring (still stored as evidence). */
 const SKIP_TOOL_EVENT_TYPES = new Set([
@@ -120,16 +157,47 @@ export function privacySafeAiText(text) {
   return redactAiText(String(text)) || '';
 }
 
+function editHitForPath(pathBase, toolName, weightDev = 7, weightDoc = 8, weightTest = 7) {
+  const kind = classifyPathKind(pathBase);
+  const labelBase = (pathBase || toolName || 'file').slice(0, 40);
+  if (kind === 'documentation') {
+    return {
+      phase: 'documentation',
+      category: 'documentation',
+      weight: weightDoc,
+      label: `Doc edit “${labelBase}” → Documentation`,
+      pathKind: kind,
+    };
+  }
+  if (kind === 'testing') {
+    return {
+      phase: 'testing',
+      category: 'testing',
+      weight: weightTest,
+      label: `Test-file edit “${labelBase}” → Testing/QA`,
+      pathKind: kind,
+    };
+  }
+  // Unknown path on an edit tool → Development (implementation), not Planning
+  return {
+    phase: 'development',
+    category: 'coding',
+    weight: weightDev,
+    label: `File edit “${labelBase}” → Development`,
+    pathKind: kind || 'development',
+  };
+}
+
 /**
  * Score a single tool event into phase/category bumps.
- * Bare Shell is not Testing — only shell commands with test/debug keywords are.
- * File edits and Write/StrReplace are strong Development signals.
+ * Bare Shell is not Testing — only shell commands with test/debug runners are.
+ * Write/edit targets are classified by path (source → Development, .md/PRD → Documentation).
  */
 export function scoreToolEvent(ev = {}) {
   const eventType = String(ev.event_type || '').toLowerCase();
   const toolName = String(ev.tool_name || '');
   const summary = String(ev.summary || '');
-  const pathBase = String(ev.path_basename || '');
+  const pathBase = extractToolPathBasename(ev);
   const blob = privacySafeAiText(`${toolName} ${eventType} ${summary} ${pathBase}`);
 
   if (SKIP_TOOL_EVENT_TYPES.has(eventType)) {
@@ -138,12 +206,7 @@ export function scoreToolEvent(ev = {}) {
 
   // Explicit file-edit hooks (afterFileEdit / afterTabFileEdit)
   if (eventType === 'file_edit' || eventType === 'tab_file_edit') {
-    return {
-      phase: 'development',
-      category: 'coding',
-      weight: 8,
-      label: `File edit “${(pathBase || toolName || 'file').slice(0, 40)}” → Development`,
-    };
+    return editHitForPath(pathBase, toolName, 8, 8, 7);
   }
 
   // PR Pilot / agent run lifecycle (only when observed via API evidence)
@@ -200,12 +263,7 @@ export function scoreToolEvent(ev = {}) {
   }
 
   if (EDIT_TOOL_RE.test(toolName) || EDIT_TOOL_RE.test(blob)) {
-    return {
-      phase: 'development',
-      category: 'coding',
-      weight: 7,
-      label: `Edit tool “${toolName.slice(0, 40) || 'Write'}” → Development`,
-    };
+    return editHitForPath(pathBase, toolName, 7, 8, 7);
   }
 
   if (TEST_CMD_RE.test(blob) && !EDIT_TOOL_RE.test(toolName)) {
@@ -227,6 +285,25 @@ export function scoreToolEvent(ev = {}) {
   }
 
   if (READ_TOOL_RE.test(toolName) || READ_TOOL_RE.test(eventType)) {
+    const pathKind = classifyPathKind(pathBase);
+    if (pathKind === 'documentation') {
+      return {
+        phase: 'documentation',
+        category: 'documentation',
+        weight: 3,
+        label: `Read doc “${(pathBase || toolName).slice(0, 40)}” → Documentation (weak)`,
+        pathKind,
+      };
+    }
+    if (pathKind === 'testing') {
+      return {
+        phase: 'testing',
+        category: 'testing',
+        weight: 3,
+        label: `Read test file “${(pathBase || toolName).slice(0, 40)}” → Testing/QA (weak)`,
+        pathKind,
+      };
+    }
     return {
       phase: 'research',
       category: 'research',
@@ -236,6 +313,16 @@ export function scoreToolEvent(ev = {}) {
   }
 
   if (eventType === 'subagent_stop' && /modified_file|edit|write/i.test(blob)) {
+    const pathKind = classifyPathKind(pathBase);
+    if (pathKind === 'documentation') {
+      return {
+        phase: 'documentation',
+        category: 'documentation',
+        weight: 4,
+        label: 'Subagent modified documentation → Documentation',
+        pathKind,
+      };
+    }
     return {
       phase: 'development',
       category: 'coding',
@@ -280,6 +367,8 @@ export function scoreAiEvidence({ messages = [], toolEvents = [], sessions = [] 
   const seenHashes = new Set();
   let fileEditCount = 0;
   let strongDevToolScore = 0;
+  let strongDocToolScore = 0;
+  let strongTestToolScore = 0;
 
   for (const msg of messages) {
     const hash = msg.content_hash || msg.id || null;
@@ -333,6 +422,13 @@ export function scoreAiEvidence({ messages = [], toolEvents = [], sessions = [] 
     } else if (hit.phase === 'development' && hit.weight >= 4) {
       strongDevToolScore += hit.weight;
     }
+    if (hit.phase === 'documentation' && hit.weight >= 4) {
+      strongDocToolScore += hit.weight;
+      if (hit.weight >= 7) fileEditCount += 1;
+    }
+    if (hit.phase === 'testing' && hit.weight >= 5) {
+      strongTestToolScore += hit.weight;
+    }
     signals.push({
       factType: 'observed',
       source: 'ai_tool',
@@ -349,8 +445,33 @@ export function scoreAiEvidence({ messages = [], toolEvents = [], sessions = [] 
       signals.push({
         factType: 'observed',
         source: 'ai_tool',
-        label: 'File-edit / Write evidence outweighs planning wording',
+        label: 'Source file-edit / Write evidence outweighs planning wording',
         phase: 'development',
+      });
+    }
+  }
+  if (strongDocToolScore >= 7 && scores.documentation >= 7) {
+    if (scores.planning > scores.documentation || scores.development > scores.documentation) {
+      const lead = Math.max(scores.planning, scores.development, scores.research);
+      scores.documentation = lead + 1;
+      categoryScores.documentation = Math.max(categoryScores.documentation, scores.documentation);
+      signals.push({
+        factType: 'observed',
+        source: 'ai_tool',
+        label: 'Documentation file-edit evidence outweighs planning/coding wording',
+        phase: 'documentation',
+      });
+    }
+  }
+  if (strongTestToolScore >= 6 && scores.testing >= 6) {
+    if (scores.planning > scores.testing) {
+      scores.testing = scores.planning + 1;
+      categoryScores.testing = Math.max(categoryScores.testing, scores.testing);
+      signals.push({
+        factType: 'observed',
+        source: 'ai_tool',
+        label: 'Test-runner / test-file evidence outweighs planning wording',
+        phase: 'testing',
       });
     }
   }
@@ -432,6 +553,8 @@ export function scoreAiEvidence({ messages = [], toolEvents = [], sessions = [] 
     sessionCount: sessions.length,
     fileEditCount,
     strongDevToolScore,
+    strongDocToolScore,
+    strongTestToolScore,
   };
 }
 

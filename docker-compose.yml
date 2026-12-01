@@ -51,10 +51,18 @@ services:
       PACA_API_URL: https://paca.goai.solutions
       PACA_STATUS_POLL_ENABLED: "true"
       PACA_STATUS_POLL_INTERVAL_MS: "300000"
+      # Host Cursor hooks paths for Capture Health (read-only; Step 23)
+      TRACKER_CURSOR_HOOKS_JSON: "/host-cursor/hooks.json"
+      TRACKER_CURSOR_HOOKS_DIR: "/host-cursor/hooks"
+      TRACKER_CURSOR_HOOKS_LOG: "/host-cursor/cursor-hooks.log"
     volumes:
       - mac-activity-tracker-data:/data
       # Host .env provides PACA_API_KEY without baking secrets into the image
       - ./.env:/app/.env:ro
+      # Read-only host Cursor hooks + forwarder log for Capture Health Monitor
+      - ${HOME}/.cursor/hooks.json:/host-cursor/hooks.json:ro
+      - ${HOME}/.cursor/hooks:/host-cursor/hooks:ro
+      - ${HOME}/Library/Application Support/MacActivityTracker/cursor-hooks.log:/host-cursor/cursor-hooks.log:ro
     networks:
       default:
         aliases:

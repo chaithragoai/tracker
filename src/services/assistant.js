@@ -2,6 +2,7 @@ import { getAnalytics, formatDuration } from './analytics.js';
 import { searchActivity } from './search.js';
 import { buildDailyBriefing } from './briefing.js';
 import { buildDailyWorkReport } from './workUnderstanding.js';
+import { formatLocalDate, addLocalDays, istMidnightUtcMs } from './reportTimezone.js';
 
 /**
  * Deterministic activity assistant — answers from SQLite only.
@@ -22,12 +23,14 @@ export async function askAssistant(db, { question, now = Date.now() } = {}) {
   const lower = q.toLowerCase();
   const dayMatch = detectDay(lower, now);
   const hourRange = detectHourRange(lower, dayMatch.day);
+  const dayStartMs = istMidnightUtcMs(dayMatch.day);
+  const dayEndMs = dayStartMs + 24 * 60 * 60 * 1000;
   const from = hourRange
     ? new Date(hourRange.fromMs).toISOString()
-    : `${dayMatch.day}T00:00:00.000Z`;
+    : new Date(dayStartMs).toISOString();
   const to = hourRange
     ? new Date(hourRange.toMs).toISOString()
-    : `${dayMatch.day}T23:59:59.999Z`;
+    : new Date(dayEndMs).toISOString();
   const analytics = await getAnalytics(db, { from, to, now });
   const sources = [];
 
@@ -209,17 +212,14 @@ function reply(answer, facts, estimates, sources) {
 }
 
 function detectDay(lower, now) {
-  const d = new Date(now);
+  let day = formatLocalDate(now);
   if (lower.includes('yesterday')) {
-    d.setDate(d.getDate() - 1);
+    day = addLocalDays(day, -1);
   }
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return { day: `${y}-${m}-${day}` };
+  return { day };
 }
 
-/** Parse "between 10 and 12" / "10am-12pm" as local hours on the given UTC day string. */
+/** Parse "between 10 and 12" / "10am-12pm" as Asia/Kolkata hours on the civil day. */
 function detectHourRange(lower, day) {
   const m = lower.match(/between\s+(\d{1,2})\s*(am|pm)?\s*(?:and|-|to)\s*(\d{1,2})\s*(am|pm)?/i)
     || lower.match(/(\d{1,2})\s*(am|pm)\s*[-–to]+\s*(\d{1,2})\s*(am|pm)/i);
@@ -233,9 +233,8 @@ function detectHourRange(lower, day) {
   if (p2 === 'pm' && h2 < 12) h2 += 12;
   if (p2 === 'am' && h2 === 12) h2 = 0;
   if (!(h1 >= 0 && h1 < 24 && h2 > h1 && h2 <= 24)) return null;
-  // Interpret hours in local timezone for the calendar day
-  const [y, mo, d] = day.split('-').map(Number);
-  const fromMs = new Date(y, mo - 1, d, h1, 0, 0, 0).getTime();
-  const toMs = new Date(y, mo - 1, d, h2, 0, 0, 0).getTime() - 1;
+  const dayStart = istMidnightUtcMs(day);
+  const fromMs = dayStart + h1 * 3600_000;
+  const toMs = dayStart + h2 * 3600_000 - 1;
   return { fromMs, toMs };
 }

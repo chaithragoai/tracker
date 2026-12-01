@@ -868,7 +868,32 @@ async function loadIdleWindows(db, minIso, maxIso, nowMs) {
     WHERE started_at <= ? AND (ended_at IS NULL OR ended_at >= ?)
     ORDER BY started_at ASC LIMIT 8000
   `).all(maxIso, minIso);
-  return idleWindowsFromRows(rows, nowMs);
+  const fromMs = Date.parse(minIso);
+  const toMs = Date.parse(maxIso);
+  let macLastEventAtMs = null;
+  let checkInLastAtMs = null;
+  try {
+    const { deviceId } = getLocalContext();
+    const status = await db.prepare(
+      'SELECT last_mac_event_at FROM tracker_status WHERE device_id = ?',
+    ).get(deviceId);
+    const t = status?.last_mac_event_at ? Date.parse(status.last_mac_event_at) : NaN;
+    if (Number.isFinite(t)) macLastEventAtMs = t;
+    const device = await db.prepare(
+      'SELECT last_check_in_at FROM devices WHERE id = ?',
+    ).get(deviceId);
+    const cin = device?.last_check_in_at ? Date.parse(device.last_check_in_at) : NaN;
+    if (Number.isFinite(cin)) checkInLastAtMs = cin;
+  } catch {
+    macLastEventAtMs = null;
+    checkInLastAtMs = null;
+  }
+  return idleWindowsFromRows(rows, nowMs, {
+    fromMs: Number.isFinite(fromMs) ? fromMs : null,
+    toMs: Number.isFinite(toMs) ? toMs : null,
+    macLastEventAtMs,
+    checkInLastAtMs,
+  });
 }
 
 /**

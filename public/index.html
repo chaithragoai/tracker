@@ -67,16 +67,28 @@
         <!-- OVERVIEW -->
         <section id="view-overview" class="view active">
           <div id="open-session-note" class="banner hidden" role="status"></div>
+
+          <article class="card capture-health-card" id="capture-health-card" aria-labelledby="capture-health-title">
+            <div class="card-head capture-health-head">
+              <div>
+                <h2 id="capture-health-title">Capture Health</h2>
+                <p class="muted tiny">Installed · running · connected · recent evidence (Asia/Kolkata). Quiet ≠ broken.</p>
+              </div>
+              <button type="button" id="btn-capture-health-refresh" class="btn btn-ghost" title="Refresh capture health">Refresh</button>
+            </div>
+            <div id="capture-health" class="capture-health" role="status">Loading capture health…</div>
+          </article>
+
           <div class="cards" id="summary-cards">
             <article class="card metric">
               <div class="metric-label">Tracked app time</div>
               <div class="metric-value" id="metric-total-app">—</div>
-              <div class="metric-hint muted tiny">From application sessions</div>
+              <div class="metric-hint muted tiny">Foreground apps − idle (PACA uses this clock)</div>
             </article>
             <article class="card metric">
-              <div class="metric-label">Browser time</div>
+              <div class="metric-label">Active browsing</div>
               <div class="metric-value" id="metric-browser">—</div>
-              <div class="metric-hint muted tiny">From tab sessions (separate)</div>
+              <div class="metric-hint muted tiny" id="metric-browser-hint">Tabs ∩ Chrome focus − idle (not added to app time)</div>
             </article>
             <article class="card metric">
               <div class="metric-label">Top application</div>
@@ -105,7 +117,7 @@
             <article class="card chart-card">
               <div class="card-head">
                 <h2>Website usage</h2>
-                <p class="muted tiny">Share of browser tab time (not added to app time)</p>
+                <p class="muted tiny">Share of raw tab time (diagnostic; may include background — not active browsing / PACA)</p>
               </div>
               <div class="chart-wrap">
                 <canvas id="chart-sites" aria-label="Website usage donut chart"></canvas>

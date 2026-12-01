@@ -4,6 +4,7 @@ import { getLocalContext } from '../db/pg/database.js';
 import { refreshDailySummary } from './events.js';
 import { formatDuration } from './analytics.js';
 import { websiteDisplayName } from './prPilot.js';
+import { addLocalDays, localDayBounds } from './reportTimezone.js';
 
 export async function generateDailyHtmlReport(db, day, outDir) {
   await refreshDailySummary(db, day);
@@ -23,22 +24,26 @@ export async function generateDailyHtmlReport(db, day, outDir) {
 
   const apps = JSON.parse(summary.app_breakdown_json || '{}');
   const domains = JSON.parse(summary.domain_breakdown_json || '{}');
+  const bounds = localDayBounds(day);
+  const fromIso = new Date(bounds.fromMs).toISOString();
+  const toIso = new Date(bounds.toMs).toISOString();
   const ops = await db.prepare(`
     SELECT timestamp, type, outcome, app_name, metadata_json
     FROM events
-    WHERE substr(timestamp, 1, 10) = ?
+    WHERE timestamp >= ? AND timestamp < ?
       AND type IN ('click','search','formSubmit','navigation','download','upload','operation')
     ORDER BY timestamp ASC
     LIMIT 500
-  `).all(day);
+  `).all(fromIso, toIso);
   const errors = await db.prepare(`
     SELECT timestamp, type, outcome, metadata_json FROM events
-    WHERE substr(timestamp, 1, 10) = ? AND (type = 'error' OR outcome = 'failure')
+    WHERE timestamp >= ? AND timestamp < ?
+      AND (type = 'error' OR outcome = 'failure')
     ORDER BY timestamp ASC LIMIT 200
-  `).all(day);
+  `).all(fromIso, toIso);
   const gaps = await db.prepare(`
-    SELECT * FROM tracking_gaps WHERE substr(started_at, 1, 10) = ? ORDER BY started_at
-  `).all(day);
+    SELECT * FROM tracking_gaps WHERE started_at >= ? AND started_at < ? ORDER BY started_at
+  `).all(fromIso, toIso);
 
   const appRows = Object.entries(apps)
     .sort((a, b) => b[1].seconds - a[1].seconds)
@@ -104,12 +109,10 @@ export async function generateDailyHtmlReport(db, day, outDir) {
 
 export async function generateWeeklySummary(db, endDay) {
   const { deviceId } = getLocalContext();
-  const end = new Date(`${endDay}T00:00:00.000Z`);
+  // Last 7 IST civil days ending on endDay (inclusive).
   const days = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(end);
-    d.setUTCDate(end.getUTCDate() - i);
-    const day = d.toISOString().slice(0, 10);
+  for (let i = 6; i >= 0; i -= 1) {
+    const day = addLocalDays(endDay, -i);
     await refreshDailySummary(db, day);
     days.push(await db.prepare(
       'SELECT * FROM daily_summaries WHERE device_id = ? AND day = ?'
@@ -126,7 +129,15 @@ export async function generateWeeklySummary(db, endDay) {
     acc.gaps += d.gap_seconds || 0;
     return acc;
   }, { active: 0, idle: 0, ops: 0, errors: 0, gaps: 0 });
-  return { endDay, days, totals };
+  const startBound = localDayBounds(days[0].day);
+  const endBound = localDayBounds(endDay);
+  return {
+    endDay,
+    timeZone: startBound.timeZone,
+    range: { fromIso: startBound.fromIso, toIso: endBound.toIso },
+    days,
+    totals,
+  };
 }
 
 function fmtMin(seconds) {

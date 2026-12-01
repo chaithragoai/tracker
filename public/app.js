@@ -69,10 +69,45 @@ const state = {
 
 function pad(n) { return String(n).padStart(2, '0'); }
 
+/** Dashboard reporting calendar — Asia/Kolkata (matches server reportTimezone.js). */
+const DASHBOARD_TZ = 'Asia/Kolkata';
+const DASHBOARD_UTC_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function formatIstYmd(dateOrMs = Date.now()) {
+  const ms = dateOrMs instanceof Date ? dateOrMs.getTime() : Number(dateOrMs);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: DASHBOARD_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(ms));
+}
+
+function istBoundsForYmd(ymd) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const fromMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - DASHBOARD_UTC_OFFSET_MS;
+  const toMs = fromMs + 24 * 60 * 60 * 1000 - 1;
+  return {
+    from: new Date(fromMs).toISOString(),
+    to: new Date(toMs).toISOString(),
+    labelDay: `${m[1]}-${m[2]}-${m[3]}`,
+  };
+}
+
+/** Add civil days to an IST YYYY-MM-DD without depending on the browser timezone. */
+function addIstDays(ymd, delta) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(delta || 0)));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 function localDayBounds(date = new Date()) {
-  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
-  const end = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
-  return { from: start.toISOString(), to: end.toISOString(), labelDay: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` };
+  return istBoundsForYmd(formatIstYmd(date));
 }
 
 function setRangePreset(key) {
@@ -83,16 +118,13 @@ function setRangePreset(key) {
     state.from = b.from;
     state.to = b.to;
   } else if (key === 'yesterday') {
-    const y = new Date(now);
-    y.setDate(y.getDate() - 1);
-    const b = localDayBounds(y);
+    const b = istBoundsForYmd(addIstDays(formatIstYmd(now), -1));
     state.from = b.from;
     state.to = b.to;
   } else if (key === '7d') {
-    const end = localDayBounds(now);
-    const start = new Date(now);
-    start.setDate(start.getDate() - 6);
-    const s = localDayBounds(start);
+    const todayYmd = formatIstYmd(now);
+    const end = istBoundsForYmd(todayYmd);
+    const s = istBoundsForYmd(addIstDays(todayYmd, -6));
     state.from = s.from;
     state.to = end.to;
   }
@@ -291,7 +323,22 @@ function applyAnalytics(data) {
   state.analytics = data;
   const s = data.summary;
   document.getElementById('metric-total-app').textContent = formatDuration(s.totalTrackedAppSeconds);
-  document.getElementById('metric-browser').textContent = formatDuration(s.totalBrowserSeconds);
+  // Primary browser KPI: active browsing (tabs ∩ Chrome focus − idle). Raw tab time is diagnostic only.
+  const activeBrowse = s.totalActiveBrowsingSeconds != null
+    ? s.totalActiveBrowsingSeconds
+    : s.totalBrowserSeconds;
+  const rawTabs = s.totalBrowserTabSeconds != null ? s.totalBrowserTabSeconds : s.totalBrowserSeconds;
+  const chromeFocus = s.totalBrowserForegroundSeconds;
+  document.getElementById('metric-browser').textContent = formatDuration(activeBrowse);
+  const browserHint = document.getElementById('metric-browser-hint');
+  if (browserHint) {
+    const parts = [
+      `Raw tab time ${formatDuration(rawTabs)} (diagnostic)`,
+    ];
+    if (chromeFocus != null) parts.push(`Chrome focus ${formatDuration(chromeFocus)}`);
+    parts.push('do not add to app/PACA time');
+    browserHint.textContent = parts.join(' · ');
+  }
   document.getElementById('metric-top-app').textContent = s.topApplication ? s.topApplication.name : '—';
   document.getElementById('metric-top-app-time').textContent = s.topApplication
     ? `${formatDuration(s.topApplication.seconds)} · ${s.topApplication.percent.toFixed(1)}% of app time`
@@ -319,7 +366,8 @@ function applyAnalytics(data) {
     data.range.bucketMode === 'day' ? 'App activity by day' : 'App activity by hour (UTC buckets)';
 
   renderDonut('chart-apps', 'empty-apps', 'chart-apps-center', data.applications.items, 'apps', 'app time', s.totalTrackedAppSeconds);
-  renderDonut('chart-sites', 'empty-sites', 'chart-sites-center', data.websites.items, 'sites', 'browser time', s.totalBrowserSeconds);
+  const rawTabTotal = s.totalBrowserTabSeconds != null ? s.totalBrowserTabSeconds : s.totalBrowserSeconds;
+  renderDonut('chart-sites', 'empty-sites', 'chart-sites-center', data.websites.items, 'sites', 'raw tab time', rawTabTotal);
   renderDonut('chart-categories', 'empty-categories', null, data.categories.items, 'categories', '');
   renderBar('chart-timeline', 'empty-timeline', data.usageOverTime, 'timeline');
   renderDonut('chart-apps-lg', 'empty-apps-lg', null, data.applications.items, 'appsLg', '');
@@ -343,7 +391,7 @@ async function loadAnalytics() {
 async function loadStatusAndLists() {
   const params = new URLSearchParams({ from: state.from, to: state.to, limit: '100' });
 
-  const dayForWeekly = state.to.slice(0, 10);
+  const dayForWeekly = formatIstYmd(new Date(state.to));
   const [status, health, events, weekly] = await Promise.all([
     fetch('/api/status').then((r) => r.json()),
     fetch('/api/tracking/health').then((r) => r.json()).catch(() => ({})),
@@ -1260,8 +1308,108 @@ async function loadCollectorStatus() {
   el.innerHTML = parts.join('');
 }
 
+function captureHealthBadgeLabel(status) {
+  const map = {
+    healthy: 'Healthy',
+    stale: 'Stale',
+    disconnected: 'Disconnected',
+    not_installed: 'Not installed',
+    no_activity_observed: 'No activity observed',
+    unknown: 'Unknown',
+  };
+  return map[status] || status || 'Unknown';
+}
+
+function renderCaptureHealth(data) {
+  const el = document.getElementById('capture-health');
+  if (!el) return;
+  if (!data || data.error) {
+    el.innerHTML = `<p class="bad">Could not load capture health${data?.message ? `: ${escapeHtml(data.message)}` : ''}.</p>`;
+    return;
+  }
+
+  const blocks = [
+    {
+      name: 'Mac Agent',
+      part: data.macAgent,
+      lines: [
+        ['Device', data.macAgent?.deviceId ? `${String(data.macAgent.deviceId).slice(0, 8)}…` : '—'],
+        ['Running', data.macAgent?.running === true ? 'yes' : data.macAgent?.running === false ? 'no' : 'unknown'],
+        ['Last check-in', data.macAgent?.lastCheckInAtIst || '—'],
+        ['Last app-focus', data.macAgent?.lastAppFocusAtIst || '—'],
+      ],
+    },
+    {
+      name: 'Cursor Hooks',
+      part: data.cursorHooks,
+      lines: [
+        ['Config', data.cursorHooks?.hooksJsonExists === true ? 'present' : data.cursorHooks?.hooksJsonExists === false ? 'missing' : 'unknown'],
+        ['Forwarder', data.cursorHooks?.forwarderExists === true ? 'present' : data.cursorHooks?.forwarderExists === false ? 'missing' : '—'],
+        ['Last success', data.cursorHooks?.lastSuccessAtIst || (data.cursorHooks?.neverProduced ? 'never' : '—')],
+        ['Last failure', data.cursorHooks?.lastFailureAtIst
+          ? `${data.cursorHooks.lastFailureAtIst}${data.cursorHooks.lastFailureResult ? ` (${data.cursorHooks.lastFailureResult})` : ''}`
+          : '—'],
+      ],
+    },
+    {
+      name: 'Chrome Extension',
+      part: data.chromeExtension,
+      lines: [
+        ['Last seen', data.chromeExtension?.lastSeenAtIst || '—'],
+        ['Last Chrome event', data.chromeExtension?.lastChromeEventAtIst || '—'],
+        ['Pending outbox', data.chromeExtension?.pendingOutboxCount == null ? 'not reported' : String(data.chromeExtension.pendingOutboxCount)],
+        ['Last heartbeat fail', data.chromeExtension?.lastFailureAtIst
+          ? `${data.chromeExtension.lastFailureAtIst}${data.chromeExtension.lastFailureReason ? ` (${data.chromeExtension.lastFailureReason})` : ''}`
+          : (data.chromeExtension?.lastUploadError || '—')],
+      ],
+    },
+    {
+      name: 'Server & PostgreSQL',
+      part: data.server,
+      lines: [
+        ['Server', data.server?.serverReachable ? 'reachable' : 'unreachable'],
+        ['PostgreSQL', data.server?.postgresConnected ? 'connected' : 'disconnected'],
+        ['Last ingest', data.server?.lastIngestAtIst || '—'],
+        ['Report TZ', data.server?.reportingTimezone || data.reportingTimezone || 'Asia/Kolkata'],
+      ],
+    },
+  ];
+
+  el.innerHTML = blocks.map(({ name, part, lines }) => {
+    const status = part?.status || 'unknown';
+    const detail = part?.detail || '';
+    const meta = lines.map(([k, v]) => `<span><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</span>`).join('');
+    return `<div class="capture-health-item" data-status="${escapeHtml(status)}">
+      <div class="ch-top">
+        <div class="ch-name">${escapeHtml(name)}</div>
+        <span class="capture-health-badge ${escapeHtml(status)}">${escapeHtml(captureHealthBadgeLabel(status))}</span>
+      </div>
+      <p class="ch-detail">${escapeHtml(detail)}</p>
+      <div class="capture-health-meta">${meta}</div>
+    </div>`;
+  }).join('');
+
+  const generated = data.generatedAtIst ? `Updated ${data.generatedAtIst}` : '';
+  if (generated) {
+    el.insertAdjacentHTML('beforeend', `<p class="muted tiny" style="grid-column:1/-1;margin:0.25rem 0 0">${escapeHtml(generated)}</p>`);
+  }
+}
+
+async function loadCaptureHealth() {
+  const el = document.getElementById('capture-health');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/capture/health');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+    renderCaptureHealth(data);
+  } catch (err) {
+    renderCaptureHealth({ error: true, message: err.message || String(err) });
+  }
+}
+
 async function refreshAll() {
-  await Promise.all([loadAnalytics(), loadStatusAndLists()]);
+  await Promise.all([loadAnalytics(), loadStatusAndLists(), loadCaptureHealth()]);
   const active = document.querySelector('.nav-item.active')?.dataset?.view;
 }
 
@@ -1434,18 +1582,18 @@ function hoursFromSeconds(seconds) {
 }
 
 function mondayLocalFromDate(date = new Date()) {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const dow = d.getDay();
+  const ymd = formatIstYmd(date);
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   const delta = dow === 0 ? -6 : 1 - dow;
-  d.setDate(d.getDate() + delta);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const monday = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${monday.getUTCFullYear()}-${pad(monday.getUTCMonth() + 1)}-${pad(monday.getUTCDate())}`;
 }
 
 function shiftWeekStart(weekStart, deltaWeeks) {
   const [y, m, d] = String(weekStart).split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + deltaWeeks * 7);
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaWeeks * 7));
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
 
 function setWeeklyMsg(text, isError = false) {
@@ -3097,14 +3245,18 @@ document.getElementById('btn-apply-custom').addEventListener('click', async () =
   const fromDay = document.getElementById('from-date').value;
   const toDay = document.getElementById('to-date').value;
   if (!fromDay || !toDay) return;
-  const from = new Date(`${fromDay}T00:00:00`);
-  const to = new Date(`${toDay}T23:59:59.999`);
-  state.from = from.toISOString();
-  state.to = to.toISOString();
+  const fromB = istBoundsForYmd(fromDay);
+  const toB = istBoundsForYmd(toDay);
+  if (!fromB || !toB) return;
+  state.from = fromB.from;
+  state.to = toB.to;
   state.rangeKey = 'custom';
   await refreshAll().catch(console.error);
 });
 document.getElementById('btn-refresh').addEventListener('click', () => refreshAll().catch(console.error));
+document.getElementById('btn-capture-health-refresh')?.addEventListener('click', () => {
+  loadCaptureHealth().catch(console.error);
+});
 document.getElementById('btn-paca-refresh')?.addEventListener('click', async () => {
   setPacaMsg('Refreshing…');
   await syncPacaStatusesManual().catch(console.error);

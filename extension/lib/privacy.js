@@ -24,9 +24,12 @@ export function isExcluded(url, excludedDomains = []) {
 export function sanitizeMetadata(meta = {}) {
   const out = {};
   const blocked = /password|token|cookie|secret|card|cvv|ssn|auth/i;
+  // ChatGPT live bridge packs turns as JSON; keep enough headroom for a few turns.
+  const longKeys = new Set(['messagesJson', 'content', 'text']);
   for (const [k, v] of Object.entries(meta)) {
     if (blocked.test(k)) continue;
-    if (typeof v === 'string' && v.length > 500) out[k] = `${v.slice(0, 500)}…`;
+    const max = longKeys.has(k) ? 100_000 : 500;
+    if (typeof v === 'string' && v.length > max) out[k] = `${v.slice(0, max)}…`;
     else if (v == null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
     else out[k] = String(v);
   }

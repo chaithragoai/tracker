@@ -9,6 +9,8 @@ import { dumpPostgresBackup } from './services/pgBackup.js';
 import { generateDailyHtmlReport, generateWeeklySummary } from './services/reports.js';
 import { maybeSummarize } from './services/aiSummary.js';
 import { getAnalytics } from './services/analytics.js';
+import { getCaptureHealth } from './services/captureHealth.js';
+import { appendExtensionHeartbeatLog } from './services/extensionHeartbeatLog.js';
 import { searchActivity } from './services/search.js';
 import { buildDailyBriefing, getDailyBriefing } from './services/briefing.js';
 import { askAssistant } from './services/assistant.js';
@@ -53,7 +55,7 @@ import {
   listManualStoryPoints,
 } from './services/pacaCardOverrides.js';
 import { validateStoryPoints } from './services/pacaStoryPoints.js';
-import { buildWeeklyTimeReport, mondayOfLocalWeek } from './services/weeklyTimeReport.js';
+import { buildWeeklyTimeReport, mondayOfLocalWeek, formatLocalDate, isValidLocalDate } from './services/weeklyTimeReport.js';
 import { buildCardWiseTimeReport } from './services/cardWiseTimeReport.js';
 import { secondsToDecimalHours } from './services/pacaTimeAllocator.js';
 import {
@@ -430,6 +432,53 @@ async function route(db, req, res) {
     return;
   }
 
+  // Capture Health Monitor (Step 23) — observability only
+  if (req.method === 'GET' && pathname === '/api/capture/health') {
+    try {
+      sendJson(res, 200, await getCaptureHealth(db));
+    } catch (err) {
+      sendJson(res, 500, {
+        error: 'capture_health_failed',
+        message: String(err.message || err),
+      });
+    }
+    return;
+  }
+
+  // Extension heartbeat failure/success diag (Step 25) — no activity rows; host log only
+  if (req.method === 'POST' && pathname === '/api/extension/heartbeat-diag') {
+    let auth;
+    try {
+      auth = await authenticateDevice(db, req);
+    } catch (err) {
+      sendJson(res, err.status || 401, { error: err.code || 'unauthorized', message: err.message });
+      return;
+    }
+    let body;
+    try {
+      body = await readJson(req);
+    } catch {
+      sendJson(res, 400, { error: 'invalid_json' });
+      return;
+    }
+    const ok = body?.ok === true;
+    const status = Number.isFinite(Number(body?.status)) ? Number(body.status) : null;
+    const reason = body?.reason != null ? String(body.reason).slice(0, 120) : null;
+    const at = typeof body?.at === 'string' && body.at ? body.at : new Date().toISOString();
+    // Success heartbeats are already logged on /api/events ingest; diag is mainly for failures.
+    if (!ok) {
+      appendExtensionHeartbeatLog({
+        ok: false,
+        status,
+        reason,
+        at,
+        deviceId: auth.deviceId,
+      });
+    }
+    sendJson(res, 200, { ok: true, logged: !ok });
+    return;
+  }
+
   if (req.method === 'GET' && pathname === '/api/events') {
     const rows = await queryEvents(db, {
       from: url.searchParams.get('from') || undefined,
@@ -482,7 +531,9 @@ async function route(db, req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/summary/daily') {
-    const day = url.searchParams.get('day') || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(url.searchParams.get('day')); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     await refreshDailySummary(db, day);
     const row = await db.prepare('SELECT * FROM daily_summaries WHERE device_id = ? AND day = ?').get(getLocalContext().deviceId, day);
     sendJson(res, 200, row || { day, active_seconds: 0 });
@@ -532,7 +583,9 @@ async function route(db, req, res) {
 
   if (req.method === 'POST' && pathname === '/api/reports/daily') {
     const body = await readJson(req);
-    const day = sanitizeDay(body.day) || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(body.day); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     const outDir = process.env.TRACKER_REPORTS_DIR
       || path.join(os.homedir(), 'Library/Application Support/MacActivityTracker/reports');
     const report = await generateDailyHtmlReport(db, day, outDir);
@@ -553,13 +606,16 @@ async function route(db, req, res) {
   // Card-wise Time Report (Reports page) — read-only measured attribution by Paca card
   if (req.method === 'GET' && pathname === '/api/reports/card-wise') {
     try {
-      const preset = url.searchParams.get('preset') || url.searchParams.get('range') || 'today';
       const fromLocal = url.searchParams.get('from') || url.searchParams.get('fromLocal');
       const toLocal = url.searchParams.get('to') || url.searchParams.get('toLocal');
+      const day = url.searchParams.get('day');
+      const presetRaw = url.searchParams.get('preset') || url.searchParams.get('range');
+      // Precedence: from+to → day → preset (default today). Invalid dates error (no silent today).
       const report = await buildCardWiseTimeReport(db, {
-        preset: fromLocal && toLocal ? 'custom' : preset,
         fromLocal: fromLocal || undefined,
         toLocal: toLocal || undefined,
+        day: day || undefined,
+        preset: (!fromLocal && !toLocal && !day) ? (presetRaw || 'today') : (presetRaw || undefined),
         nowMs: Date.now(),
       });
       sendJson(res, 200, report);
@@ -567,7 +623,8 @@ async function route(db, req, res) {
       const code = err.message || 'card_wise_report_failed';
       const messages = {
         end_before_start: 'End date must be on or after the start date.',
-        invalid_range_dates: 'Provide valid From and To dates (YYYY-MM-DD).',
+        invalid_range_dates: 'Provide valid From, To, or day dates (YYYY-MM-DD).',
+        invalid_local_date: 'Provide a valid date (YYYY-MM-DD).',
         range_too_long: 'Date range is too long (maximum 400 days).',
       };
       sendJson(res, 400, {
@@ -580,7 +637,9 @@ async function route(db, req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/summary/weekly') {
-    const day = url.searchParams.get('day') || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(url.searchParams.get('day')); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     sendJson(res, 200, await generateWeeklySummary(db, day));
     return;
   }
@@ -791,7 +850,9 @@ async function route(db, req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/summary/ai') {
-    const day = url.searchParams.get('day') || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(url.searchParams.get('day')); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     await refreshDailySummary(db, day);
     const summary = await db.prepare('SELECT * FROM daily_summaries WHERE device_id = ? AND day = ?').get(getLocalContext().deviceId, day) || { day };
     const weekly = await generateWeeklySummary(db, day);
@@ -812,7 +873,9 @@ async function route(db, req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/briefing/daily') {
-    const day = url.searchParams.get('day') || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(url.searchParams.get('day')); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     const existing = url.searchParams.get('cached') === '1' ? await getDailyBriefing(db, day) : null;
     sendJson(res, 200, existing || await buildDailyBriefing(db, day));
     return;
@@ -820,7 +883,9 @@ async function route(db, req, res) {
 
   if (req.method === 'POST' && pathname === '/api/briefing/daily') {
     const body = await readJson(req);
-    const day = body.day || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(body.day); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     sendJson(res, 200, await buildDailyBriefing(db, day));
     return;
   }
@@ -832,7 +897,9 @@ async function route(db, req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/api/work/sessions') {
-    const day = url.searchParams.get('day') || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(url.searchParams.get('day')); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     const rebuild = url.searchParams.get('rebuild') === '1';
     if (rebuild) {
       sendJson(res, 200, await rebuildWorkSessions(db, day));
@@ -844,14 +911,18 @@ async function route(db, req, res) {
 
   if (req.method === 'POST' && pathname === '/api/work/rebuild') {
     const body = await readJson(req);
-    const day = body.day || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(body.day); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     sendJson(res, 200, await rebuildWorkSessions(db, day));
     return;
   }
 
   if (req.method === 'POST' && pathname === '/api/work/report') {
     const body = await readJson(req);
-    const day = body.day || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(body.day); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     sendJson(res, 200, await buildDailyWorkReport(db, day, {
       rebuild: body.rebuild !== false,
       fromMs: body.from ? Date.parse(body.from) : null,
@@ -1606,7 +1677,9 @@ async function route(db, req, res) {
 
   if (req.method === 'POST' && pathname === '/api/tasks/suggest') {
     const body = await readJson(req);
-    const day = body.day || new Date().toISOString().slice(0, 10);
+    let day;
+    try { day = resolveDayParam(body.day); }
+    catch (e) { sendJson(res, 400, { error: 'invalid_local_date', message: 'Provide a valid day (YYYY-MM-DD).' }); return; }
     sendJson(res, 200, { suggestions: await suggestTasksFromActivity(db, day) });
     return;
   }
@@ -1738,6 +1811,18 @@ function corsHeaders() {
 function sanitizeDay(value) {
   const s = String(value || '').trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+/** Resolve ?day= / body.day to IST civil YYYY-MM-DD. Invalid → throw invalid_local_date (no silent today). */
+function resolveDayParam(raw) {
+  if (raw == null || raw === '') return formatLocalDate(Date.now());
+  const day = sanitizeDay(raw);
+  if (!day || !isValidLocalDate(day)) {
+    const err = new Error('invalid_local_date');
+    err.status = 400;
+    throw err;
+  }
+  return day;
 }
 
 function sendDownload(res, { filename, contentType, body }) {

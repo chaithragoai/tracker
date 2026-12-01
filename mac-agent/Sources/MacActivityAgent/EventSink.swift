@@ -74,6 +74,33 @@ final class DeviceCredentialStore {
         return deviceId
     }
 
+    /// Authoritative reconcile with `/api/local/device-config` (startup / ops).
+    /// Prefer validated server local config over a stale host disk identity when they differ.
+    /// Does not delete historical events; only updates in-memory + disk credentials for future posts.
+    @discardableResult
+    func reconcileWithAuthoritativeLocalConfig() async -> Bool {
+        let before = currentDeviceId
+        let applied = await fetchAndApplyLocalConfig()
+        guard applied else {
+            fputs("device reconcile: device-config unavailable — keeping \(before.prefix(8))…\n", stderr)
+            return false
+        }
+        guard await validateCurrentCredentials() else {
+            fputs("device reconcile: device-config failed validation — keeping prior credentials\n", stderr)
+            // Reload disk so we do not leave unvalidated config in memory.
+            _ = reloadFromDiskIfChanged()
+            return false
+        }
+        persistCurrentToDisk()
+        let after = currentDeviceId
+        if after != before {
+            fputs("device reconcile: aligned \(before.prefix(8))… → \(after.prefix(8))… via local device-config\n", stderr)
+        } else {
+            fputs("device reconcile: already on authoritative device \(after.prefix(8))…\n", stderr)
+        }
+        return true
+    }
+
     /// Reload from disk if the file differs; otherwise fetch `/api/local/device-config`.
     /// Entire refresh is single-flight. Credentials are validated via check-in before success.
     func refreshAfterAuthFailure() async -> Bool {

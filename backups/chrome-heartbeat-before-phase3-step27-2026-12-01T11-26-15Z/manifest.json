@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Mac Activity Tracker",
+  "version": "0.3.7",
+  "description": "Tracks browser tabs, ChatGPT live evidence (consent-gated), and syncs assigned Paca cards via your Chrome login (read-only).",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "downloads",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*",
+    "https://paca.goai.solutions/*",
+    "https://chatgpt.com/*",
+    "https://www.chatgpt.com/*",
+    "https://chat.openai.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Mac Activity Tracker",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js",
+        "chatgpt-live.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ]
+}

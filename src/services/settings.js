@@ -1,16 +1,16 @@
 /**
  * Local privacy / tracking settings (JSON file under Application Support).
  * AI conversation capture consents are off by default and independent of summary consent.
+ *
+ * Path resolution: TRACKER_SETTINGS_PATH → supportDir()/settings.json
+ * (Docker uses TRACKER_SUPPORT_DIR=/data so consents live with other runtime state).
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { supportDir } from '../config.js';
 
 export function defaultSettingsPath() {
-  return path.join(
-    os.homedir(),
-    'Library/Application Support/MacActivityTracker/settings.json'
-  );
+  return path.join(supportDir(), 'settings.json');
 }
 
 export function settingsPath() {

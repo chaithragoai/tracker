@@ -1,0 +1,5 @@
+DAM Phase 3 Step 2 — Cursor hooks probe file.
+
+Safe to edit. Do not put secrets here.
+Marker: PHASE3_STEP2_PROBE_V2
+DAM_HOOK_SHELL_OK 2026-11-30T08:08:18Z

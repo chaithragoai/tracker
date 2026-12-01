@@ -137,6 +137,11 @@ public final class SessionManager: @unchecked Sendable {
     public func noteWake(frontmost: AppIdentity?, at date: Date? = nil) -> [ActivityEvent] {
         let now = date ?? clock()
         var produced: [ActivityEvent] = []
+        // Wake is a valid recovery transition — close any open idle before resuming focus.
+        // Does not invent HID activity; only ends an already-open idle interval.
+        if idleStartedAt != nil {
+            produced.append(contentsOf: noteIdleEnded(at: now))
+        }
         let wake = makeEvent(type: .wake, at: now, outcome: .success)
         append(wake)
         produced.append(wake)

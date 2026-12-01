@@ -295,6 +295,71 @@ main { padding: 0.75rem 1.5rem 2rem; max-width: 1280px; }
 .collector-status .off { color: #8a6d3b; }
 .collector-status .bad { color: #b42318; }
 
+.capture-health-card { margin-bottom: 1.25rem; }
+.capture-health-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.capture-health {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+@media (max-width: 900px) {
+  .capture-health { grid-template-columns: 1fr; }
+}
+.capture-health-item {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+.capture-health-item .ch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.capture-health-item .ch-name {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.capture-health-badge {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.capture-health-badge.healthy { color: var(--ok); border-color: rgba(62, 207, 142, 0.35); }
+.capture-health-badge.stale { color: var(--warn); border-color: rgba(230, 184, 77, 0.35); }
+.capture-health-badge.disconnected,
+.capture-health-badge.not_installed { color: var(--fail); border-color: rgba(240, 113, 120, 0.35); }
+.capture-health-badge.no_activity_observed { color: var(--accent-2); border-color: rgba(61, 214, 198, 0.35); }
+.capture-health-badge.unknown { color: var(--muted); }
+.capture-health-item .ch-detail {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  margin: 0 0 0.45rem;
+}
+.capture-health-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.capture-health-meta span strong { color: var(--text); font-weight: 500; }
+
 .sr-only {
   position: absolute;
   width: 1px; height: 1px;

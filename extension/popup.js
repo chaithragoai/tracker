@@ -1,6 +1,19 @@
 const statusEl = document.getElementById('status');
 const toggleBtn = document.getElementById('toggle');
 const connEl = document.getElementById('connection');
+// One-shot: if background is older than this popup build, reload unpacked extension.
+const POPUP_BUILD = '2026-11-30-phase3-step4';
+chrome.storage.local.get(['__damExtBuild']).then(async (stored) => {
+  if (stored.__damExtBuild !== POPUP_BUILD) {
+    await chrome.storage.local.set({ __damExtBuild: POPUP_BUILD });
+    try {
+      chrome.runtime.reload();
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
 const deviceEl = document.getElementById('device');
 const pacaEl = document.getElementById('paca');
 
